@@ -48,7 +48,8 @@ reason = "diskcache 5.6.3 pickle 역직렬화(캐시 폴더에 쓸 수 있는 �
 # 2026-12-01 공개 npm 권고 6건 — 개발용 lock(eval/promptfoo 하네스, frontend dev 의존성)에만 있고 배포 이미지에는 없다.
 # 2026-12-03 사용자 결정: 잠정 수용으로 PR 병합 막힘을 풀고, 이번 주(W49) 안에 promptfoo lock을 다시 만들어 semver 안에서 고쳐지는 4건
 # (cross-spawn·engine.io·fast-xml-parser·ws)을 올린다. glob 14·minimatch 11은 메이저라 위 glob 항목과 같은 처지 — 재검토일 같음.
-# frontend cross-spawn은 https://github.com/reddol18/docflow/pull/177 에서 7.1.2로 올림. https://github.com/reddol18/docflow/issues/178
+# frontend cross-spawn은 https://github.com/reddol18/docflow/pull/177 (병합 전)에서 7.1.2로 올린다. https://github.com/reddol18/docflow/issues/178
+# 만료 때 다시 볼 lock: eval/promptfoo(6건 모두), frontend dev(cross-spawn·minimatch). next 내장 사본(cross-spawn·glob·ws)은 lock 밖이라 osv가 못 본다.
 [[IgnoredVulns]]
 id = "GHSA-ghv9-86vm-4v8m"
 ignoreUntil = 2026-12-07
@@ -56,7 +57,7 @@ reason = "cross-spawn 7.0.6 Windows 배치 파일 명령 주입: frontend dev·p
 [[IgnoredVulns]]
 id = "GHSA-v775-f652-7rv6"
 ignoreUntil = 2026-12-07
-reason = "engine.io 6.6.11 DoS: promptfoo 하네스(개발 PC, 보기 서버를 띄우지 않음) lock에만. 잠정 수용, W49에 lock 갱신 https://github.com/reddol18/docflow/issues/178"
+reason = "engine.io 6.6.11 DoS: promptfoo 하네스(개발 PC) lock에만. 보기 서버는 run.ps1 -View 때만 띄우고 127.0.0.1·Host/Origin 검사(localhost_only.cjs). 잠정 수용, W49에 lock 갱신 https://github.com/reddol18/docflow/issues/178"
 [[IgnoredVulns]]
 id = "GHSA-7cfw-w2rf-f3jc"
 ignoreUntil = 2026-12-07
