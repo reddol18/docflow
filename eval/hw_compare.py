@@ -6,7 +6,7 @@
            지시문(CELL_PROMPT)·설정(temperature 0, max_tokens 40, detail high, logprobs)으로 묻는다.
            맞음: 문서번호 칸 → app/graph.merge와 같게 '-'가 있을 때의 일련번호(layout.serial_of)가 정답 일련번호와 같음,
                  시행일자 칸 → layout.date_of가 정답 날짜와 같음. 칸을 못 찾으면(box_fail) 모든 후보가 같이 틀림.
-           두 칸을 손으로 쓰는 양식(eval/synth/forms.HAND_PROD_FORMS: gimhae·agency1990)의 철만 — draft2000은 인쇄 글자라 뺀다.
+           두 칸을 손으로 쓰는 양식(eval/synth/forms.HAND_PROD_FORMS: gimhae·agency1990·table1990)의 철만 — draft2000은 인쇄 글자라 뺀다.
   기타 칸  recv_no·recv_date(접수란 번호·일자), sign_*(서명란 이름, draft2000 머리 표 기안자 sign_table 포함)
            — 운영은 읽지 않는 칸. 라벨 상자(annotation.cell)를
            조금 넓혀 자르고, 운영 지시문이 없어 OTHER_PROMPT 하나로 묻는다. 맞음: 공백·마침표를 뺀 글자가 같음.

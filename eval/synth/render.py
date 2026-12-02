@@ -7,6 +7,7 @@
   gimhae      1990년대 시청 시행문 (김해 4칸 머리 세로줄, 오른쪽 접수란) — 기본. 같은 시드면 예전과 같은 쪽
   agency1990  1990년대 다른 기관(지어낸 도 사업소) 시행문 — 기관명 머리, 문서번호·시행일자 한 줄, 접수란은 쪽 아래
   draft2000   2000년대 기안문 — 가로 표 머리부(문서번호|시행일자|보존기간|기안자), 인쇄 문서번호 '부서명-번호'
+  table1990   1990년대 시청 시행문 표 양식 — 괘선 표 머리부, 오른쪽 결재란 직위 줄이 수신 줄과 같은 높이 (#168)
 쪽 종류
   first     시행문 첫 쪽 — 김해 4칸(문서번호·시행일자·수신·제목) 머리, 접수란, 본문, 발신 명의·관인, 서명란
   cont      본문이 이어지는 쪽 (머리 없음, 쪽 번호)
@@ -64,7 +65,11 @@ UNIT = [("수자원관리사업소", "수관", "관리과"), ("산림환경연�
 CLASSNO_AGENCY = ["14210", "22310", "30150", "71120"]
 # draft2000 기관·부서: 도시·군(CITY) + 부서명. 문서번호는 '부서명-일련번호'
 DEPT2000 = ["건축과", "지역경제과", "도시계획과", "환경위생과", "민원봉사과"]
-YEARS = {"gimhae": (1991, 1998), "agency1990": (1990, 1999), "draft2000": (2001, 2009)}
+YEARS = {"gimhae": (1991, 1998), "agency1990": (1990, 1999), "draft2000": (2001, 2009), "table1990": (1990, 1998)}
+CLASSNO_GIMHAE = ["55142", "56120", "13010", "45010"]  # new_case(gimhae)와 table1990 분류번호
+# table1990 결재란 직위 (왼쪽 → 오른쪽). 수신 줄과 같은 높이에 그려 OCR 한 줄에 섞인다 (#168)
+APPROVAL_ROLES = [("담당", "계장", "과장", "국장"), ("담당", "계장", "과장", "부시장"), ("주무", "계장", "과장", "시장"),
+                  ("담당", "주사", "과장", "국장")]
 # 손글씨 칸 (annotation.cell): 한 칸 = hand() 한 번. serial·date는 운영 판독 칸(문서번호 일련번호·시행일자)의 손글씨 부분,
 # 나머지는 운영이 읽지 않는 칸 — 접수란 번호·일자, 서명란 이름(기안자·검토자·결재권자), 붙임 서식 검토자 이름
 SIGN_CELLS = ("sign_drafter", "sign_reviewer", "sign_approver")
@@ -265,7 +270,7 @@ def new_case(r, city=None, year=None):
     title = case[1] + (" 알림" if r.random() < 0.4 else "")
     return Case(city=city, dept=r.choice(DEPT), case=case, company=company, rep=rep,
                 year=year or r.randint(1991, 1998), month=r.randint(1, 12), day=r.randint(1, 28),
-                classno=r.choice(["55142", "56120", "13010", "45010"]), serial=str(r.randint(100, 2999)),
+                classno=r.choice(CLASSNO_GIMHAE), serial=str(r.randint(100, 2999)),
                 addr=f"{city} {r.choice(['중앙로', '새터길', '솔내로'])} {r.randint(1, 300)}",
                 recipient=recipient, title=title)
 
@@ -286,7 +291,8 @@ def new_case_form(r, form, city=None, year=None, org=None):
     case = r.choice(CASES)
     kind = r.random()
     if kind < 0.6:
-        recipient = f"주식회사 {company} 대표이사 {rep}" if form == "draft2000" else f"{company} 대표 {rep}"
+        recipient = {"draft2000": f"주식회사 {company} 대표이사 {rep}",
+                     "table1990": f"주식회사 {company} 대표 {rep}"}.get(form, f"{company} 대표 {rep}")
     elif kind < 0.75:
         recipient = f"{rep} 귀하"
     elif kind < 0.9:
@@ -300,6 +306,11 @@ def new_case_form(r, form, city=None, year=None, org=None):
         dept = (abbr, sec)  # (문서번호 약칭, 서명란 꼬리의 과)
         title = case[1] + (" 통보" if r.random() < 0.4 and not case[1].endswith("통보") else "")
         classno = r.choice(CLASSNO_AGENCY)
+    elif form == "table1990":  # 시청 시행문 — 김해와 같은 부서 약칭·5자리 분류번호 (운영 문서번호 규칙 그대로)
+        org = org or new_org(r, form, city)
+        dept = r.choice(DEPT)
+        title = case[1] + (" 알림" if r.random() < 0.4 and not case[1].endswith(("통보", "알림")) else "")
+        classno = r.choice(CLASSNO_GIMHAE)
     else:
         org = org or new_org(r, form, city)
         dept = ("", r.choice(DEPT2000))
@@ -308,7 +319,8 @@ def new_case_form(r, form, city=None, year=None, org=None):
         classno = ""
     return Case(city=city, dept=dept, case=case, company=company, rep=rep,
                 year=year or r.randint(lo, hi), month=r.randint(1, 12), day=r.randint(1, 28),
-                classno=classno, serial=str(r.randint(100, 2999) if form == "agency1990" else r.randint(1000, 19999)),
+                classno=classno,
+                serial=str(r.randint(100, 2999) if form in ("agency1990", "table1990") else r.randint(1000, 19999)),
                 addr=f"{city} {r.choice(['중앙로', '새터길', '솔내로', '가람대로'])} {r.randint(1, 300)}",
                 recipient=recipient, title=title, form=form, org=org)
 
@@ -508,7 +520,91 @@ def draft_first_page(c, fonts, r, typewriter=False, cont=False, attach=False):
     return p
 
 
-FIRST_PAGE = {"gimhae": first_page, "agency1990": agency_first_page, "draft2000": draft_first_page}
+def table_first_page(c, fonts, r, typewriter=False, cont=False, attach=False):
+    """table1990: 1990년대 시청 시행문 표 양식 (https://github.com/reddol18/docflow/issues/168 조건 1).
+    머리부가 괘선 표 — 왼쪽은 문서번호·시행일자·경유·수신·참조 다섯 줄(일련번호·일자는 손글씨), 오른쪽은 결재란
+    (보존·취급·선결 칸, '결재' 머리, 직위 줄, 결재 도장). 직위 줄(담당·계장·과장·국장 등)이 수신 줄과 같은 높이라
+    OCR이 한 줄로 읽으면 수신 값 옆에 결재란 글자가 붙는다. 접수란은 쪽 아래 도장꼴."""
+    p = Page(fonts, r, typewriter)
+    p.spaced((W // 2 - 260, 150), c.city, 110, letter_gap=60)
+    p.text((520, 320), f"(우) {r.randint(600, 699)}-{r.randint(100, 999):03d}  {c.city} 시청로 {r.randint(1, 99)}  /  "
+                       f"전화 (0{r.randint(500, 599)}) {r.randint(20, 99)}-{r.randint(1000, 9999)}", 34)
+    p.line((150, 400), (W - 150, 400), 5)
+
+    x0, x1, xm, xl = 150, W - 150, 1360, 400  # 표 왼쪽 끝·오른쪽 끝·결재란 경계·항목명 칸 경계
+    top, rh = 430, 112  # 표 위 끝, 줄 높이 (다섯 줄)
+    rows = [top + i * rh for i in range(6)]
+    p.rect((x0, top, x1, rows[-1]), 4)
+    p.line((xm, top), (xm, rows[-1]), 3)
+    p.line((xl, top), (xl, rows[-1]), 2)
+    for y in rows[1:-1]:
+        p.line((x0, y), (xm, y), 2)
+    ty = [y + 30 for y in rows[:-1]]  # 줄마다 글자 위치
+    vx = xl + 30
+    p.spaced((x0 + 20, ty[0]), "문서번호", 44, letter_gap=2)
+    xe = p.text((vx, ty[0]), f"{c.dept[0]} {c.classno}-", 50, fld="docno")
+    p.hand((xe, ty[0] - 18), c.serial, 78, fld="docno", cell="serial")
+    p.spaced((x0 + 20, ty[1]), "시행일자", 44, letter_gap=2)
+    p.hand((vx, ty[1] - 18), f"{c.year % 100}. {c.month}. {c.day}.", 78, fld="date", cell="date")
+    p.spaced((x0 + 20, ty[2]), "(경 유)", 44, letter_gap=6)
+    p.spaced((x0 + 20, ty[3]), "수 신", 44, letter_gap=30)
+    p.text((vx, ty[3]), c.recipient, 48, fld="recipient")
+    p.spaced((x0 + 20, ty[4]), "참 조", 44, letter_gap=30)
+
+    # 결재란: 위 두 줄 보존·취급·선결, 셋째 줄 '결재' 머리, 넷째 줄 직위(수신 줄과 같은 높이), 다섯째 줄 결재 도장
+    roles = r.choice(APPROVAL_ROLES)
+    cw = (x1 - xm) // len(roles)
+    for y in rows[1:-1]:
+        p.line((xm, y), (x1, y), 2)
+    p.line((xm + 2 * cw, rows[0]), (xm + 2 * cw, rows[2]), 2)
+    for i in range(1, len(roles)):
+        p.line((xm + i * cw, rows[3]), (xm + i * cw, rows[5]), 2)
+    p.text((xm + 20, ty[0]), "보존", 38)
+    p.text((xm + 150, ty[0]), r.choice(["영구", "10년", "5년", "3년"]), 40)
+    p.text((xm + 2 * cw + 20, ty[0]), "취급", 38)
+    p.text((xm + 20, ty[1]), "선결", 38)
+    p.text((xm + 2 * cw + 20, ty[1]), r.choice(["전결", "대결", "공람"]), 40)
+    p.spaced((xm + (x1 - xm) // 2 - 80, ty[2]), "결 재", 44, letter_gap=40)
+    for i, role in enumerate(roles):
+        p.text((xm + i * cw + cw // 2 - 50, ty[3]), role, 44)
+        if i < len(roles) - 1 or r.random() < 0.8:  # 맨 오른쪽(최종 결재)은 가끔 비어 있다
+            p.seal((xm + i * cw + cw // 2, rows[4] + rh // 2), 92, person(r))
+
+    ty5 = rows[-1] + 50
+    p.spaced((x0 + 20, ty5), "제 목", 50, letter_gap=30)
+    p.text((vx, ty5), c.title, 52, fld="title")
+    p.line((x0, ty5 + 90), (x1, ty5 + 90), 3)
+
+    lines = body_lines(c, r)
+    if cont:
+        lines = lines[:5]
+    elif attach:
+        lines += ["", f"붙임  {c.case[0]} 검토서 1부.  끝."]
+    else:
+        lines += ["", "끝."]
+    y = ty5 + 180
+    for ln in lines:
+        if ln:
+            lead = len(ln) - len(ln.lstrip(" "))
+            p.text((220 + lead * 22, y), ln.strip(), 46)
+        y += 92
+    if cont:
+        p.text((W // 2 - 60, H - 260), "- 1 -", 40)
+        return p
+    sign_block(p, c, r, top=2300)
+    bx0, by0 = W - 760, H - 520  # 접수란 (받는 쪽이 찍는 고무인 꼴 — agency1990과 같은 자리)
+    p.rect((bx0, by0, bx0 + 560, by0 + 230), 3)
+    p.line((bx0, by0 + 115), (bx0 + 560, by0 + 115), 2)
+    p.text((bx0 + 20, by0 + 35), "접수", 38)
+    p.text((bx0 + 20, by0 + 150), "번호", 38)
+    if r.random() < 0.7:
+        p.hand((bx0 + 160, by0 + 20), f"{c.month}. {min(c.day + r.randint(1, 3), 28)}.", 60, cell="recv_date")
+        p.hand((bx0 + 160, by0 + 135), str(r.randint(10, 999)), 60, cell="recv_no")
+    return p
+
+
+FIRST_PAGE = {"gimhae": first_page, "agency1990": agency_first_page, "draft2000": draft_first_page,
+              "table1990": table_first_page}
 
 
 def cont_page(c, fonts, r, typewriter=False, attach=False):

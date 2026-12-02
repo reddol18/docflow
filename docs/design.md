@@ -321,18 +321,23 @@ https://github.com/reddol18/docflow/issues/139#issuecomment-7209367228).
   결과는 저장소 밖 `work/promptfoo/c139_qwen2_5_7b_*`, `work_synth/w47/promptfoo/` (gate.md).
 
 ### 합성 양식 (https://github.com/reddol18/docflow/issues/139 조건 3)
-`eval/synth/bundle.py --form gimhae|agency1990|draft2000|mix` (기본 gimhae = 예전 철과 같은 시드 같은 이미지, 생성기 판 `synth-0.3`).
+`eval/synth/bundle.py --form gimhae|agency1990|draft2000|table1990|mix` (기본 gimhae = 예전 철과 같은 시드 같은 이미지, 생성기 판 `synth-0.3`).
 - `agency1990`: 지어낸 도 사업소(예: '새벌도 도로관리사업소') 1990년대 시행문 — 기관명 머리, 문서번호·시행일자 한 줄(일련번호·일자 손글씨),
   그 아래 수신 줄, 경유·참조 줄, 제목, 접수란은 쪽 아래. 문서번호는 '기관 약칭 + 5자리 분류번호 - 일련번호'(예: '도관 30150-318'),
   서명란 꼬리는 김해처럼 '과-일련번호'.
   칸 정의 `app/field_schemas/synth_agency1990.yaml` (김해와 같은 규칙 칸 — 운영 문서번호 규칙이 5자리 분류번호만 받아 생성기도 5자리).
 - `draft2000`: 2000년대 기안문 — 가로 표 머리부(항목명 줄 문서번호|시행일자|보존기간|기안자, 그 아래 값 줄), 인쇄 문서번호 '부서명-번호'.
   칸 정의 `app/field_schemas/synth_draft2000.yaml` (모두 LLM 추출 칸).
-- 철 이름: 김해는 예전 그대로 `SYNTH<seed>-<연도>-<번호>`, 새 양식은 시드 뒤에 양식 표시(agency1990 `A`, draft2000 `D` —
+- `table1990` (https://github.com/reddol18/docflow/issues/168 조건 1): 1990년대 시청 시행문 표 양식 — 머리부가 괘선 표, 왼쪽 문서번호·시행일자·
+  경유·수신·참조 다섯 줄(일련번호·일자 손글씨), 오른쪽 결재란(보존·취급·선결, '결재' 머리, 직위 줄 담당·계장·과장·국장 등, 결재 도장).
+  **직위 줄이 수신 줄과 같은 높이**라 OCR 한 줄에 수신 값과 결재란 글자가 섞인다 (실제 김해 철에서 수신이 틀리던 꼴).
+  문서번호는 김해 꼴, 칸 정의는 운영 그대로(`gimhae.yaml`). `--form mix`는 예전 세 양식에서만 고른다(`forms.MIX_FORMS` — 예전 mix 철이 같은 양식).
+  김해 기본 철은 바이트 단위로 그대로 (시드 4701 5건 20개 파일 해시 같음, 2026-12-03).
+- 철 이름: 김해는 예전 그대로 `SYNTH<seed>-<연도>-<번호>`, 새 양식은 시드 뒤에 양식 표시(agency1990 `A`, draft2000 `D`, table1990 `T` —
   예: `SYNTH0011A-1995-0001`). 이미 있는 철 폴더의 `meta.json` 양식이 다르면 `bundle.py`가 멈춘다.
 - 하네스는 철마다 `meta.json`의 `form`(없으면 gimhae)으로 칸 정의를 고른다: `eval/synth/to_work.py`(저장 철 모양, manifest에 form),
   `eval/promptfoo/common.schema_of`(current 지시문·응답 판정·조립), `eval/score.py`(모든 양식의 채점 칸이 같은지 확인).
-  `eval/hw_compare.py`는 일련번호·시행일자를 손으로 쓰는 양식(gimhae·agency1990)만 운영 칸에 넣는다 (draft2000은 인쇄 글자).
+  `eval/hw_compare.py`는 일련번호·시행일자를 손으로 쓰는 양식(gimhae·agency1990·table1990)만 운영 칸에 넣는다 (draft2000은 인쇄 글자).
 - 두 칸 정의 모두 https://github.com/reddol18/docflow/issues/9 설정 검증(`app/fields.load`)과 rule 이름 확인을 통과한다 (`tests/test_synth_forms.py`).
 - 외교 전보·행정처분 꼴은 https://github.com/reddol18/docflow/issues/14 로 미룸.
 
