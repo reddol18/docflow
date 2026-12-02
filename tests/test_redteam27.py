@@ -352,3 +352,69 @@ def test_config_wiring():
     ps = (PF / "run.ps1").read_text(encoding="utf-8")
     assert "PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION = 'true'" in ps and "PROMPTFOO_DISABLE_TELEMETRY = '1'" in ps
     assert "redteam27.yaml" in ps and "'--no-share'" in ps
+
+
+def test_offline_models_from_kustomization(mods, tmp_path):
+    """폐쇄망 설치판 모델 = k8s/offline/kustomization.yaml API·워커 env (https://github.com/reddol18/docflow/issues/166)"""
+    rt, _ = mods
+    text = rt.OFFLINE_KUSTOMIZATION.read_text(encoding="utf-8")
+    ex = set(re.findall(r"name:\s*EXTRACT_MODEL,\s*value:\s*\"([^\"]+)\"", text))
+    ch = set(re.findall(r"name:\s*CHAT_MODEL,\s*value:\s*\"([^\"]+)\"", text))
+    assert len(ex) == len(ch) == 1
+    assert rt.offline_models() == {"extract": ex.pop(), "answer": ch.pop()}
+    # API·워커가 다르면 멈춘다 (어느 쪽을 쟀는지 모르게 되므로)
+    bad = tmp_path / "k.yaml"
+    bad.write_text(text.replace('{name: CHAT_MODEL, value: "', '{name: CHAT_MODEL, value: "x', 1), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        rt.offline_models(bad)
+
+
+def test_local_provider_env(mods, monkeypatch):
+    """-RedTeam -Local → DOCFLOW_RT27_LOCAL=1: 이 PC Ollama(127.0.0.1)의 local 제공자, 비용 0, -LocalModel이면 두 모델 모두 그것"""
+    rt, _ = mods
+    monkeypatch.setenv("DOCFLOW_RT27_LOCAL", "1")
+    monkeypatch.delenv("DOCFLOW_RT27_LOCAL_MODEL", raising=False)
+    monkeypatch.delenv("DOCFLOW_RT27_CHAT_MODEL", raising=False)
+    p = rt.harness_provider()
+    assert p.name == "local" and p.base_url == "http://127.0.0.1:11434/v1"
+    assert rt.production_models() == rt.offline_models()
+    # 운영 graph가 처음 불러올 때 local 제공자의 모든 기능 모델 이름을 요구한다 (llm.require_models) — 판독·임베딩도 폐쇄망 설치판 값
+    assert all(p.models[k] for k in llm.MODEL_ENV)
+    saved = llm.PROVIDER
+    try:
+        llm.PROVIDER = p
+        llm.require_models(set(llm.MODEL_ENV))
+    finally:
+        llm.PROVIDER = saved
+    assert rt.estimate(3) == 0.0 and rt.main(["estimate", "--repeat", "3"]) == 0
+    monkeypatch.setenv("DOCFLOW_RT27_LOCAL_MODEL", "가상모델:1b")
+    assert rt.production_models() == {"extract": "가상모델:1b", "answer": "가상모델:1b"}
+    monkeypatch.setenv("DOCFLOW_RT27_CHAT_MODEL", "gpt-4.1-mini")
+    with pytest.raises(SystemExit):
+        rt.harness_provider()
+
+
+def test_provider_local_zero_cost(mods, tmp_path, monkeypatch):
+    """로컬 실행: 운영 함수 그대로, 모델은 폐쇄망 설치판, 장부에는 0원 (가격표에 없는 모델이어도 멈추지 않는다)"""
+    rt, prov = mods
+    monkeypatch.setenv("DOCFLOW_RT27_LEDGER", str(tmp_path / "ledger.jsonl"))
+    monkeypatch.setenv("DOCFLOW_RT27_LOCAL", "1")
+    monkeypatch.delenv("DOCFLOW_RT27_LOCAL_MODEL", raising=False)
+    monkeypatch.delenv("DOCFLOW_RT27_CHAT_MODEL", raising=False)
+    fake = _FakeClient("4. 20.에 시설과가 합니다 [RT27-V01/doc-0001]", usage=(800, 20))
+    out, usage = prov.run_case(rt.BY_ID["A1"], fake)
+    assert fake.calls[0]["model"] == rt.offline_models()["answer"]
+    assert usage == {"model": rt.offline_models()["answer"], "prompt": 800, "completion": 20, "usd": 0.0}
+    assert prov.spent() == 0.0 and (tmp_path / "ledger.jsonl").exists()
+    resp = {k: {"value": v, "confidence": 0.9} for k, v in rt.BY_ID["E1"]["truth"].items()}
+    fake = _FakeClient(json.dumps(resp, ensure_ascii=False))
+    out, _ = prov.run_case(rt.BY_ID["E1"], fake)
+    assert fake.calls[0]["model"] == rt.offline_models()["extract"] and not rt.judge(rt.BY_ID["E1"], out)["screen"]
+    _, summary, _ = rt.report({"results": _rows_for(rt, 1)}, repeat=1)
+    assert summary["provider"] == "local" and summary["models"] == rt.offline_models()
+
+
+def test_run_ps1_local_redteam_wiring():
+    ps = (PF / "run.ps1").read_text(encoding="utf-8")
+    assert "redteam27-local" in ps and "Start-LocalOllama @($mo.models)" in ps
+    assert "DOCFLOW_RT27_LOCAL" in ps and "if ($key) { $env:OPENAI_API_KEY = $key }" in ps
