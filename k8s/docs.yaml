@@ -155,7 +155,7 @@ spec:
       # (fsGroup은 위 이유로 안 씀) 같은 이미지·같은 uid로 메모리 emptyDir에 복사해 권한을 맞춘다 (issues/48)
       initContainers:
       - name: tls-copy
-        image: postgres:17.11-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
+        image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
         command: [sh, -c, "cp /tls-src/tls.crt /tls-src/tls.key /tls/ && chmod 0600 /tls/tls.key && chmod 0644 /tls/tls.crt"]
         resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}
         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
@@ -164,7 +164,7 @@ spec:
         - {name: tls, mountPath: /tls}
       containers:
       - name: postgres
-        image: postgres:17.11-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac  # 다이제스트 고정 (issues/46). 판을 올리면 다이제스트도
+        image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73  # 다이제스트 고정 (issues/46). 판을 올리면 다이제스트도
         # TLS 켜기 (issues/48). 키·인증서를 바꾸면(scripts/tls_secrets.ps1) 파드를 다시 띄운다
         args: [postgres, -c, ssl=on, -c, ssl_cert_file=/tls/tls.crt, -c, ssl_key_file=/tls/tls.key,
                -c, ssl_min_protocol_version=TLSv1.2, -c, hba_file=/etc/pg-hba/pg_hba.conf]
@@ -218,7 +218,7 @@ spec:
       automountServiceAccountToken: false  # k8s API를 쓰지 않는다
       containers:
       - name: qdrant
-        image: qdrant/qdrant:v1.20.0@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2  # 다이제스트 고정 (issues/46)
+        image: qdrant/qdrant:v1.20.1@sha256:d18c8e5061be3eaea2f53fbee1f0bf0382dc59cbb9b7112e41ffcc937ec14220  # 다이제스트 고정 (issues/46)
         env:
         - {name: QDRANT__TELEMETRY_DISABLED, value: "true"}
         - {name: QDRANT_INIT_FILE_PATH, value: /qdrant/init/.qdrant-initialized}  # 기본은 작업 폴더(/qdrant, 읽기 전용)
