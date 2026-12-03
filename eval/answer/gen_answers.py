@@ -93,6 +93,27 @@ def load_reuse(path, queries, sel=None):
     return prev, rows
 
 
+def with_sources(hits, source_docs, docs_by_key, bodies):
+    """--ensure-sources: 질의의 근거 문서 중 hits에 없는 것을 아래 순위의 근거 아닌 문서 자리에 넣는다 (개수는 그대로).
+    심판·사람 확인 표본에서 '검색이 근거를 놓쳐 둘 다 모른다'를 줄이려는 것 — 검색 평가가 아니다 (#157·#158). → (hits, 넣은 수)"""
+    from app import llm  # noqa: PLC0415
+    have = {llm.cite_key(h["vol"], h["doc_id"]) for h in hits}
+    missing = [s for s in source_docs if s not in have]
+    if not missing:
+        return hits, 0
+    shown = fields.shown(ec.SCHEMA)
+    out = list(hits)
+    slots = [i for i in range(len(out) - 1, -1, -1) if llm.cite_key(out[i]["vol"], out[i]["doc_id"]) not in source_docs]
+    if len(slots) < len(missing):
+        raise SystemExit(f"근거 문서 {len(missing)}건을 넣을 자리가 없다 (가져온 문서 {len(out)}건)")
+    for s, i in zip(missing, sorted(slots[:len(missing)])):
+        vol, doc_id = s.split("/", 1)
+        d = docs_by_key[(vol, doc_id)]
+        out[i] = {"doc_id": doc_id, "rrf": None, "vector_rank": None, "keyword_rank": None, "vol": vol,
+                  "fields": {c: d["values"].get(c, "") for c in shown}, "body": bodies[(vol, doc_id)], "inserted": True}
+    return out, len(missing)
+
+
 def ask_hits(order, docs_by_key, bodies, scores, v, kw, k=TOP_K):
     """RRF 순위 → /ask에 넘기는 문서 [{vol, doc_id, rrf, vector_rank, keyword_rank, fields, body}] (app/main.hybrid·ask_answer 꼴).
     칸은 스키마의 보이는 칸만"""
@@ -193,6 +214,11 @@ def paid_host(base_url):
     return host == "openai.com" or host.endswith(PAID_SUFFIXES)
 
 
+def loopback(base_url):
+    """주소의 호스트가 이 PC(127.0.0.1·localhost)인가"""
+    return (urlsplit(base_url).hostname or "").rstrip(".").lower() in cc.LOOPBACK
+
+
 def main(argv=None):
     from app import llm  # noqa: PLC0415
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -206,8 +232,16 @@ def main(argv=None):
     ap.add_argument("--reuse-retrieval", default="", help="지난 답변 JSON — 검색을 다시 하지 않고 그 가져온 문서를 그대로 넘긴다")
     ap.add_argument("--answer-prompt", default="current", help="답변 지시문 판 (answer_prompts())")
     ap.add_argument("--ids", default="", help="쉼표로 질의 고르기 (시험 실행)")
+    ap.add_argument("--unpriced-ok", action="store_true",
+                    help="--base-url이 루프백(이 PC·SSH 터널)이 아닌 https여도 부른다 — "
+                         "단가 0으로 세어 지출 상한이 걸리지 않음을 안다는 표시")
+    ap.add_argument("--ensure-sources", action="store_true",
+                    help="--reuse-retrieval과 함께: 근거 문서가 빠진 질의는 아래 순위 자리에 근거 문서를 넣는다 "
+                         "(심판 표본용, 검색 평가 아님)")
     a = ap.parse_args(argv)
     label = cc.label_ok(a.label)
+    if a.ensure_sources and not a.reuse_retrieval:
+        raise SystemExit("--ensure-sources는 --reuse-retrieval과 함께만 (넣을 자리를 지난 검색 결과에서 고른다)")
     prompts = answer_prompts()
     if a.answer_prompt not in prompts:
         raise SystemExit(f"모르는 답변 지시문 판: {a.answer_prompt} (가능: {', '.join(prompts)})")
@@ -233,6 +267,10 @@ def main(argv=None):
     # 0원으로 세지 않게 — 대소문자·:443·경로 차이로 빠져나가지 않도록 호스트로 본다
     if remote and paid_host(cc.check_base_url(a.base_url)):
         raise SystemExit("OpenAI는 --base-url 없이 부른다 (단가·지출 상한 적용)")
+    # 루프백 밖 https(다른 유료 API일 수 있다)는 단가 0·지출 상한 없음 — 명시 플래그 없이는 부르지 않는다 (PR 159 보안 리뷰 ①)
+    if remote and not loopback(a.base_url) and not a.unpriced_ok:
+        raise SystemExit("--base-url이 루프백(127.0.0.1·localhost)이 아니다 — 단가 0으로 세어 지출 상한이 걸리지 않는다. "
+                         "런파드 등 GPU 서버면 SSH 터널(http://127.0.0.1:<포트>/v1)로 부르거나 --unpriced-ok를 준다")
     # 검색을 다시 할 때만 OpenAI 임베딩 클라이언트가 필요하다 (답변이 로컬 모델이어도)
     eclient = cc.make_client(True, None)[0] if prev_rows is None else None
     client = cc.make_client(False, a.base_url)[0] if remote else (eclient or cc.make_client(True, None)[0])
@@ -252,13 +290,17 @@ def main(argv=None):
             hits = ask_hits(r.order, by_key, bodies, r.score, r.vector, r.keyword)
         else:
             hits = reuse_hits(prev_rows[q["id"]], bodies)
+        inserted = 0
+        if a.ensure_sources:
+            hits, inserted = with_sources(hits, q["source_docs"], by_key, bodies)
         res = answer_one(client, a.model, q, hits, budget, system_prompt=system_prompt, priced=not remote)
         rows.append({"id": q["id"], "type": q["type"], "question": q["question"], "answerable": q["answerable"],
                      "expected_answer": q["answer"], "source_docs": q["source_docs"],
                      "retrieved": [{"key": llm.cite_key(h["vol"], h["doc_id"]), "rank": i, "rrf": h["rrf"],
                                     "vector_rank": h["vector_rank"], "keyword_rank": h["keyword_rank"],
-                                    "fields": h["fields"], "context": context_of(h)} for i, h in enumerate(hits, 1)],
-                     **res})
+                                    "fields": h["fields"], "context": context_of(h),
+                                    **({"inserted": True} if h.get("inserted") else {})} for i, h in enumerate(hits, 1)],
+                     **({"sources_inserted": inserted} if a.ensure_sources else {}), **res})
         print(f"{q['id']} {res.get('model', res.get('error'))} 인용 {res.get('cited', [])}", flush=True)
     tot = totals(rows)
     tot.update(embed_tokens=et1 + et2, embed_usd=round(eu1 + eu2, 6), total_usd=round(tot["usd"] + eu1 + eu2, 6),
@@ -268,6 +310,7 @@ def main(argv=None):
     res = {"label": label, "issue": issue, "chat_model": a.model,
            "answer_prompt": a.answer_prompt, "base_url": cc.check_base_url(a.base_url) if remote else cc.OPENAI_BASE,
            "priced": not remote, "reuse_retrieval": Path(a.reuse_retrieval).name if a.reuse_retrieval else None,
+           "ensure_sources": a.ensure_sources,
            "ids": [q["id"] for q in sel] if a.ids else None,
            # 검색을 다시 썼으면 임베딩을 부르지 않았다 — 그때 모델은 reuse_retrieval 파일에 있다
            "embed_model": a.embed_model if prev_rows is None else None, "vols": vols, "docs": len(docs),

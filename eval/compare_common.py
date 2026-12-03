@@ -148,7 +148,9 @@ def _user_env(name):
 
 
 def make_client(openai_flag, base_url, timeout=180):
-    """(OpenAI SDK 클라이언트, 가격을 셀지). OpenAI면 OpenAI 키, 아니면 원격 키(없으면 'none') — 키는 찍지 않는다"""
+    """(OpenAI SDK 클라이언트, 가격을 셀지). OpenAI면 OpenAI 키, 아니면 원격 키(없으면 'none') — 키는 찍지 않는다.
+    원격 클라이언트는 리다이렉트를 따르지 않는다 (PR 159 보안 리뷰 ③ — 검사한 주소 밖으로 글·키가 나가지 않게)"""
+    import httpx  # noqa: PLC0415
     from openai import OpenAI  # noqa: PLC0415
     if openai_flag:
         key = os.environ.get("OPENAI_API_KEY") or _user_env("OPENAI_API_KEY")
@@ -156,7 +158,8 @@ def make_client(openai_flag, base_url, timeout=180):
             raise SystemExit("OPENAI_API_KEY가 없다 (Windows 사용자 환경변수)")
         return OpenAI(api_key=key, base_url=OPENAI_BASE, timeout=60, max_retries=4), True
     key = os.environ.get("DOCFLOW_REMOTE_API_KEY") or _user_env("DOCFLOW_REMOTE_API_KEY") or "none"
-    return OpenAI(api_key=key, base_url=check_base_url(base_url), timeout=timeout, max_retries=2), False
+    return OpenAI(api_key=key, base_url=check_base_url(base_url), timeout=timeout, max_retries=2,
+                  http_client=httpx.Client(timeout=timeout, follow_redirects=False)), False
 
 
 class Budget:

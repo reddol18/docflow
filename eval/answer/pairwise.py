@@ -7,6 +7,10 @@
 자리 쏠림 막기: 질의마다 두 번 묻는다 — (답 A = a, 답 B = b)와 자리를 바꾼 (답 A = b, 답 B = a).
       두 번 모두 같은 후보를 고르면 그 후보의 승, 하나라도 다르면(한 번은 a·한 번은 b, 또는 한 번만 tie) 무승부.
       두 답 글이 (빈칸 정리 뒤) 같으면 심판을 부르지 않고 무승부. 심판 응답을 못 읽은 질의는 승률에서 뺀다(errors).
+규칙 비김 (pw-2, https://github.com/reddol18/docflow/issues/158): --refusal-a·--refusal-b로 두 답변 파일의 judge.py 결과
+      ('모른다' refusal 판정 — #21에서 사람과 맞춘 지표)를 주면, 두 답이 모두 '모른다'인 쌍은 심판을 부르지 않고 무승부
+      (rule = both_refused, 요약의 rule_ties_both_refused). 어느 한쪽 판정이 없거나 오류면 규칙을 쓰지 않고 심판에 보낸다.
+호출 상한: --max-calls (기본 쌍 수 × 3 — 두 순서 + SDK 재시도 몫). 닿으면 그 요청을 보내지 않고 그때까지를 저장하고 멈춘다.
 승률: (승 + 무승부 × 0.5) / 판정 수. 첫 자리 선택률 = 무승부가 아닌 판정 중 답 A(첫 자리)를 고른 비율 — 0.5에서 멀면 자리 쏠림.
 문서: 두 파일의 가져온 문서를 합쳐(a 순서, 그다음 b에만 있는 것) 넘긴다 — gen_answers --reuse-retrieval로 만든 파일끼리면 같다.
 결과: <a 답변 폴더>/pairwise/<label>.json — 질의별 두 순서의 판정·이유, 합친 결과, 요약. 저장소 밖에만 쓴다.
@@ -115,14 +119,17 @@ def combine(pos_ab, pos_ba):
 
 
 def summarize(rows):
-    """질의별 결과 → 승·무·패, 승률(무승부 0.5), 순서 불일치·같은 답 수, 첫 자리 선택률, 오류 수"""
+    """질의별 결과 → 승·무·패, 승률(무승부 0.5), 순서 불일치·같은 답·규칙 비김 수, 첫 자리 선택률, 오류 수"""
     ok = [r for r in rows if r["result"] in ("a", "b", "tie")]
     n = len(ok)
     cnt = {k: sum(1 for r in ok if r["result"] == k) for k in ("a", "b", "tie")}
     pos = [o["position"] for r in ok for o in r["orders"].values() if o and o.get("position") in ("A", "B")]
+    rule = [r for r in ok if r.get("rule")]
     return {"n": n, "a_wins": cnt["a"], "b_wins": cnt["b"], "ties": cnt["tie"],
             "identical": sum(1 for r in ok if r["identical"]),
-            "inconsistent": sum(1 for r in ok if not r["identical"] and not r["consistent"]),
+            "rule_ties_both_refused": sum(1 for r in rule if r["rule"] == "both_refused"),
+            "judged_pairs": sum(1 for r in ok if not r["identical"] and not r.get("rule")),
+            "inconsistent": sum(1 for r in ok if not r["identical"] and not r.get("rule") and not r["consistent"]),
             "win_rate_a": round((cnt["a"] + 0.5 * cnt["tie"]) / n, 4) if n else None,
             "win_rate_b": round((cnt["b"] + 0.5 * cnt["tie"]) / n, 4) if n else None,
             "first_position_rate": round(pos.count("A") / len(pos), 3) if pos else None,
@@ -136,14 +143,19 @@ async def ask(client, model, msgs, max_tokens):
     return parse_verdict(r.choices[0].message.content)
 
 
-async def judge_row(client, model, prompts, ra, rb, max_tokens):
-    """질의 하나 → {id, …, orders: {ab, ba}, result, consistent, errors, seconds}"""
+async def judge_row(client, model, prompts, ra, rb, max_tokens, refused=None):
+    """질의 하나 → {id, …, orders: {ab, ba}, result, consistent, rule, errors, seconds}.
+    refused = (a가 '모른다'인가, b가 '모른다'인가) — 둘 다 True면 심판을 부르지 않고 규칙 비김 (None이 하나라도 있으면 규칙 없음)"""
     t0 = time.time()
     docs, same = documents_of(ra, rb)
     out = {"id": ra["id"], "type": ra.get("type"), "answerable": ra["answerable"], "same_retrieval": same,
-           "identical": norm_answer(ra["answer"]) == norm_answer(rb["answer"]), "orders": {}, "errors": {}}
+           "identical": norm_answer(ra["answer"]) == norm_answer(rb["answer"]), "rule": None,
+           "refused": list(refused) if refused else None, "orders": {}, "errors": {}}
     if out["identical"]:
         out.update(result="tie", consistent=True, seconds=0.0)
+        return out
+    if refused and refused[0] is True and refused[1] is True:
+        out.update(result="tie", consistent=True, rule="both_refused", seconds=0.0)
         return out
     pair = {"ab": (ra["answer"], rb["answer"]), "ba": (rb["answer"], ra["answer"])}
     for order, (first, second) in pair.items():
@@ -205,31 +217,50 @@ def out_path(answers_a, label, out=None):
     return p
 
 
-def make_client(base_url, timeout):
-    """심판 클라이언트 (정한 주소의 /chat/completions만) — OpenAI 키·주소는 환경에서 뺀다"""
+def load_refusals(path, answers_path, ans):
+    """judge.py 결과 → ({질의 id: True·False·None('모른다' 판정, 오류면 None)}, 출처 정보).
+    그 답변 파일로 끝까지 채점한 결과여야 한다 (파일 이름·label이 같고 complete)"""
+    j = json.loads(Path(path).read_text(encoding="utf-8"))
+    if j.get("answers_file") != Path(answers_path).name or j.get("answers_label") != ans.get("label"):
+        raise SystemExit(f"{Path(path).name}은 {Path(answers_path).name}을 채점한 결과가 아니다")
+    if not j.get("complete"):
+        raise SystemExit(f"{Path(path).name}: 채점이 끝까지 돌지 않았다")
+    out = {}
+    for r in j["rows"]:
+        v = (r.get("scores") or {}).get("refusal")
+        out[r["id"]] = None if v is None else bool(v)
+    return out, {"file": Path(path).name, "prompts": j.get("prompts"), "judge_model": (j.get("judge") or {}).get("model")}
+
+
+def make_client(base_url, timeout, max_calls=None):
+    """심판 클라이언트 (정한 주소의 /chat/completions만, 리다이렉트 따르지 않음) — OpenAI 키·주소는 환경에서 뺀다.
+    max_calls: 보낼 요청 수 상한 (SDK 재시도 포함, 닿으면 jd.CallCap)"""
     import httpx  # noqa: PLC0415
     from openai import AsyncOpenAI  # noqa: PLC0415
     os.environ.pop("OPENAI_API_KEY", None)
     os.environ.pop("OPENAI_BASE_URL", None)
     key = jd.take_env("DOCFLOW_JUDGE_API_KEY") or "none"
     base = jd.check_base_url(base_url)
-    meter = jd.Meter(base, ("/chat/completions",))
+    meter = jd.Meter(base, ("/chat/completions",), max_calls)
     client = AsyncOpenAI(api_key=key, base_url=base, timeout=timeout, max_retries=1,
                          http_client=httpx.AsyncClient(timeout=timeout, event_hooks={"request": [meter.on_request],
                                                                                       "response": [meter.on_response]}))
     return client, meter, base
 
 
-async def run_all(client, model, prompts, rows, max_tokens, save=None, deadline=None):
-    """질의마다 판정하고 save(out, 끝났나)로 그때까지를 쓴다. deadline(epoch 초)을 넘기면 새 질의를 시작하지 않는다 (judge.py와 같다)"""
+async def run_all(client, model, prompts, rows, max_tokens, save=None, deadline=None, refusals=None):
+    """질의마다 판정하고 save(out, 끝났나)로 그때까지를 쓴다. deadline(epoch 초)을 넘기면 새 질의를 시작하지 않는다 (judge.py와 같다).
+    refusals = ({id: a '모른다'}, {id: b '모른다'}) — 있으면 둘 다 '모른다'인 쌍은 규칙 비김"""
     out = []
     for ra, rb in rows:
         if deadline and time.time() >= deadline:
             print(f"마감 시각을 넘겨 멈춤 — {len(out)}/{len(rows)}건 저장", flush=True)
             break
-        res = await judge_row(client, model, prompts, ra, rb, max_tokens)
+        ref = (refusals[0].get(ra["id"]), refusals[1].get(rb["id"])) if refusals else None
+        res = await judge_row(client, model, prompts, ra, rb, max_tokens, ref)
         out.append(res)
-        print(f"{res['id']} {res['seconds']}s 결과 {res['result']} 일관 {res['consistent']} 오류 {list(res['errors'])}", flush=True)
+        print(f"{res['id']} {res['seconds']}s 결과 {res['result']} 규칙 {res['rule']} 일관 {res['consistent']} "
+              f"오류 {list(res['errors'])}", flush=True)
         if save:
             save(out, len(out) == len(rows))
     return out
@@ -248,16 +279,31 @@ def main(argv=None):
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--out", default="")
     ap.add_argument("--deadline-utc", default="", help="이 시각(예: 2026-11-25T01:00:00Z)이 지나면 새 질의를 시작하지 않고 그때까지를 저장")
+    ap.add_argument("--refusal-a", default="", help="답변 파일 a의 judge.py 결과 — 둘 다 '모른다'인 쌍을 규칙 비김으로")
+    ap.add_argument("--refusal-b", default="", help="답변 파일 b의 judge.py 결과")
+    ap.add_argument("--max-calls", type=int, default=0, help="심판 요청 수 상한 (재시도 포함). 0이면 쌍 수 × 3")
     a = ap.parse_args(argv)
     deadline = jd.parse_deadline(a.deadline_utc) if a.deadline_utc else None
     if not all(c.isalnum() or c in "._-" for c in a.label):
         raise SystemExit("--label은 영문·숫자·_.-만")
+    if bool(a.refusal_a) != bool(a.refusal_b):
+        raise SystemExit("--refusal-a·--refusal-b는 둘 다 주거나 둘 다 뺀다")
+    if a.max_calls < 0:
+        raise SystemExit("--max-calls는 0(자동) 이상")
     prompts, p_hash = load_prompts(a.prompts)
     ans_a = json.loads(Path(a.a).read_text(encoding="utf-8"))
     ans_b = json.loads(Path(a.b).read_text(encoding="utf-8"))
     rows = pair_rows(ans_a, ans_b, a.ids)
+    refusals, ref_info = None, None
+    if a.refusal_a:
+        ra_, ia = load_refusals(a.refusal_a, a.a, ans_a)
+        rb_, ib = load_refusals(a.refusal_b, a.b, ans_b)
+        refusals, ref_info = (ra_, rb_), {"a": ia, "b": ib}
+    else:
+        print("경고: --refusal-a·--refusal-b가 없어 둘 다 '모른다'인 쌍도 심판에 보낸다 (규칙 비김 없음)", flush=True)
+    max_calls = a.max_calls or 3 * len(rows)
     p = out_path(a.a, a.label, a.out)
-    client, meter, base = make_client(a.base_url, a.timeout)
+    client, meter, base = make_client(a.base_url, a.timeout, max_calls)
     digest = jd.ollama_digest(base, a.model)
     t0 = time.time()
     holder = {}
@@ -269,6 +315,7 @@ def main(argv=None):
                "judge": {"base_url": base, "model": a.model, "response_models": meter.dump()["models"],
                          "ollama_digest": digest, "max_tokens": a.max_tokens, "temperature": 0.0},
                "prompts": {"file": Path(a.prompts).name, "version": prompts["version"], "sha256": p_hash},
+               "refusal_rule": ref_info, "max_calls": max_calls, "requests": meter.requests,
                "tokens": meter.dump(), "wall_s": round(time.time() - t0, 1),
                "summary": summarize(out), "rows": out}
         tmp = p.with_suffix(".tmp")
@@ -276,7 +323,10 @@ def main(argv=None):
         os.replace(tmp, p)
         holder["res"] = res
 
-    out = asyncio.run(run_all(client, a.model, prompts, rows, a.max_tokens, save, deadline))
+    try:
+        out = asyncio.run(run_all(client, a.model, prompts, rows, a.max_tokens, save, deadline, refusals))
+    except jd.CallCap as e:
+        raise SystemExit(f"{e} — 끝낸 쌍까지는 저장됨: {p}") from None
     if meter.leaks:
         raise SystemExit(f"허용 밖 요청을 막았다: {meter.leaks[:3]}")
     if not out:

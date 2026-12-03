@@ -25,12 +25,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I: 같은 폴더
 
-from human_sheet import APP_ROOT, csv_safe  # noqa: E402
+from human_sheet import APP_ROOT, CSP, csv_safe, page_map, source_view  # noqa: E402, F401 — page_map은 이 모듈 이름으로도 쓴다
 
 COLUMNS = ["id", "순번", "답 있음", "질문", "참고 답", "답 A", "답 B", "가져온 문서", "판정 (A/B/비김)", "메모"]
 VERDICT_COL = "판정 (A/B/비김)"
 RESULTS = ("a", "b", "tie")
-CRITERIA = [  # pairwise_prompts_ko.yaml(pw-1)의 판단 기준과 같은 뜻
+CRITERIA = [  # pairwise_prompts_ko.yaml(pw-2)의 판단 기준과 같은 뜻
+    "먼저 같은 내용인지 본다: 두 답의 값(문서번호·날짜·회사·처리결과 등)과 근거 문서가 같으면 말투·길이·높임말이 달라도 비김. "
+    "둘 다 '자료에 없다'는 뜻이어도 비김.",
     "사실 정확성: 참고 답·문서와 어긋나는 값(문서번호·날짜·회사·처리결과 등)이 있는 답은 크게 나쁘다.",
     "근거: 문서에 없는 내용을 지어낸 답은 나쁘다. 참고 답이 '답할 수 없음'이면 '자료에 없다'고 말한 답이 낫다. "
     "문서에 답이 있는데 '없다'고 피한 답은 맞는 값을 준 답보다 나쁘다.",
@@ -41,9 +43,10 @@ CRITERIA = [  # pairwise_prompts_ko.yaml(pw-1)의 판단 기준과 같은 뜻
 
 
 def candidates(pw_rows):
-    """쌍별 결과 rows → 사람에게 보일 수 있는 쌍 [{id, result}] (같은 답·오류 뺌)"""
+    """쌍별 결과 rows → 사람에게 보일 수 있는 쌍 [{id, result}] (같은 답·규칙 비김(둘 다 '모른다')·오류 뺌 —
+    규칙 비김은 심판이 판정하지 않았으니 일치도에 넣을 것이 없다, https://github.com/reddol18/docflow/issues/158)"""
     return [{"id": r["id"], "result": r["result"]} for r in pw_rows
-            if not r.get("identical") and r.get("result") in RESULTS]
+            if not r.get("identical") and not r.get("rule") and r.get("result") in RESULTS]
 
 
 def pick(pw_rows, n, seed):
@@ -92,18 +95,7 @@ def documents(ra, rb, pages=None):
     return out
 
 
-def page_map(work, bundles):
-    """합성 철 쪽 이미지: <work>/platform/*.json(문서→쪽 번호) + <bundles>/<철>/<쪽>.jpg → {문서 키: [file URI]}"""
-    work, bundles = Path(work), Path(bundles)
-    out = {}
-    for f in sorted((work / "platform").glob("*.json")):
-        for d in json.loads(f.read_text(encoding="utf-8")):
-            imgs = [bundles / d["vol"] / f"{p}.jpg" for p in d["pages"]]
-            out[f"{d['vol']}/{d['doc_id']}"] = [p.resolve().as_uri() for p in imgs if p.exists()]
-    return out
-
-
-def build(pw, ans_a, ans_b, n=20, seed=22, pages=None):
+def build(pw, ans_a, ans_b, n=20, seed=22, pages=None, work=None):
     """→ (표 줄 [dict], 열쇠 dict). 표 줄에는 심판 판정·모델 이름이 없다"""
     if not pw.get("complete"):
         raise SystemExit("쌍별 심판이 끝까지 돌지 않았다")
@@ -116,9 +108,13 @@ def build(pw, ans_a, ans_b, n=20, seed=22, pages=None):
     for i, rid in enumerate(ids, 1):
         a, b = ra[rid], rb[rid]
         first, second = (a, b) if pos[rid] == "a" else (b, a)
+        docs = documents(a, b, pages)
+        # 정답 근거 문서 — 심판·모델이 받은 문서 목록(docs)에서의 순번, 없으면 OCR 글 (검색 문서와 따로 보인다)
+        shown = {"source_docs": a.get("source_docs") or [],
+                 "retrieved": [{"key": d["key"], "rank": j, "context": d["text"]} for j, d in enumerate(docs, 1)]}
         rows.append({"id": rid, "순번": i, "답 있음": "예" if a["answerable"] else "아니오", "질문": a["question"],
                      "참고 답": a.get("expected_answer") or "", "답 A": first["answer"], "답 B": second["answer"],
-                     "docs": documents(a, b, pages), VERDICT_COL: "", "메모": ""})
+                     "docs": docs, "source": source_view(shown, pages, work), VERDICT_COL: "", "메모": ""})
     judge = {r["id"]: r["result"] for r in pw["rows"]}
     key = {"pairwise_label": pw["label"], "issue": "https://github.com/reddol18/docflow/issues/22",
            "a": pw["a"], "b": pw["b"], "queries_sha256": pw.get("queries_sha256"), "seed": seed, "n": len(ids),
@@ -146,6 +142,7 @@ HTML = """<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>쌍별 답변 비교</title>
 <style>
@@ -193,6 +190,9 @@ summary { cursor:pointer; color:var(--muted); font-size:14px; }
 .nav { display:flex; gap:8px; margin-top:14px; }
 .nav button { flex:1; padding:12px; }
 ol.crit { margin:4px 0 0; padding-left:20px; font-size:14px; }
+.block.gt { border-color:#8a5a00; }
+.gt .label b { color:#8a5a00; }
+@media (prefers-color-scheme: dark) { .block.gt { border-color:#e0b15a; } .gt .label b { color:#e0b15a; } }
 </style>
 </head>
 <body>
@@ -222,7 +222,7 @@ try { ans = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { ans = {
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(ans)); } catch (e) {} };
 let cur = 0;
 let view = null;  // {row, u}: 옆에 띄운 쪽 — 같은 쌍에서 고른 쪽은 다시 그려도 유지
-const hasImg = DATA.rows.some(r => r.docs.some(d => (d.pages || []).length));
+const hasImg = DATA.rows.some(r => [...(r.source || []), ...r.docs].some(d => (d.pages || []).length));
 if (!hasImg) document.getElementById("grid").classList.add("noimg");
 function showPage(key, i, u) {
   document.getElementById("vimg").src = u;
@@ -246,8 +246,9 @@ function render() {
     [["A", "답 A"], ["B", "답 B"], ["비김", "비김"]].map(([v, lab]) =>
       `<button class="${v === "비김" ? "tie" : ""}${a.v === v ? " on" : ""}" data-v="${v}">${lab}</button>`).join("") +
     `</div><textarea id="memo" rows="2" placeholder="메모 (선택)">${esc(a.memo || "")}</textarea></div>`;
+  const src = r.source || [];
   if (!view || view.row !== r.id) {
-    const d0 = r.docs.find(d => (d.pages || []).length);
+    const d0 = [...src, ...r.docs].find(d => (d.pages || []).length);
     view = d0 ? { row: r.id, u: d0.pages[0] } : { row: r.id, u: "" };
     if (d0) showPage(d0.key, 0, d0.pages[0]);
     else {
@@ -258,6 +259,12 @@ function render() {
   const links = d => (d.pages || []).map((u, i) =>
     `<a href="#" class="pg${view.u === u ? " sel" : ""}" data-u="${esc(u)}" data-key="${esc(d.key)}" data-i="${i}">` +
     `쪽 ${i + 1}</a>`).join("");
+  if (src.length) {
+    h += `<div class="block gt"><div class="label"><b>정답 근거 문서</b> — 모델이 받은 문서와 따로 (검색이 놓쳤어도 보인다)</div>` +
+      src.map(d => `<div class="ret">${esc(d.key)} · ` +
+        `${d.rank ? "모델이 받은 문서 " + d.rank + "번" : "<b>검색이 못 가져옴 (모델은 못 봄)</b>"} ` +
+        `${links(d)}<details><summary>OCR 글</summary><div class="pre">${esc(d.text)}</div></details></div>`).join("") + `</div>`;
+  }
   h += `<details class="block" open><summary>모델이 받은 문서 ${r.docs.length}건 (쪽을 누르면 옆에 원본)</summary>` +
     r.docs.map((d, i) => `<div class="ret"><b>${i + 1}.</b> ${esc(d.key)} ${links(d)}` +
       `<details><summary>OCR 글</summary><div class="pre">${esc(d.text)}</div></details></div>`).join("") + `</details>`;
@@ -319,9 +326,10 @@ def html(rows, label, sheet):
     """혼자 도는 채점 페이지 — 표 줄만 넣는다 (열쇠·심판 판정·모델 이름 없음)"""
     data = {"label": label, "sheet": sheet, "columns": COLUMNS, "verdict_col": VERDICT_COL, "criteria": CRITERIA,
             "rows": [{"id": r["id"], "no": r["순번"], "answerable": r["답 있음"] == "예", "question": r["질문"],
-                      "reference": r["참고 답"], "A": r["답 A"], "B": r["답 B"], "docs": r["docs"]} for r in rows]}
+                      "reference": r["참고 답"], "A": r["답 A"], "B": r["답 B"], "docs": r["docs"],
+                      "source": r.get("source") or []} for r in rows]}
     blob = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")  # 글 속 '</script>'가 페이지를 깨지 않게
-    return HTML.replace("__DATA__", blob)
+    return HTML.replace("__CSP__", CSP).replace("__DATA__", blob)
 
 
 def paths(pw_path, label, out_dir=None):
@@ -352,7 +360,7 @@ def main(argv=None):
     work = Path(a.work) if a.work else answers_dir.resolve().parent
     bundles = Path(a.bundles) if a.bundles else work.parent / "bundles"
     pages = page_map(work, bundles) if (work / "platform").is_dir() and bundles.is_dir() else {}
-    rows, key = build(pw, ans_a, ans_b, a.n, a.seed, pages)
+    rows, key = build(pw, ans_a, ans_b, a.n, a.seed, pages, work if (work / "platform").is_dir() else None)
     shown = sum(1 for r in rows for d in r["docs"] if d["pages"])
     print(f"원본 쪽 이미지: 문서 {shown}/{sum(len(r['docs']) for r in rows)}건" if pages else "원본 쪽 이미지: 없음 (--work·--bundles)")
     p, sheet = paths(a.pairwise, pw["label"], a.out_dir)
