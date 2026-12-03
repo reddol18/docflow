@@ -8,7 +8,7 @@
   3. 규칙이 하나도 안 맞으면: 종류 칸에 prompt가 있을 때 LLM 추출값(기존 추출 호출 한 번에 함께 — app/llm.extract,
      비용 장부·지시문은 그대로, 지시문 글은 스키마로 만든다)이 종류 이름이면 그것 (확신도 = LLM 확신도, source llm)
   4. 아무것도 없으면 빈 값 (확신도 0, source none)
-  결과는 문서 info.kind {value, confidence, source, matched}. 확신도가 kinds.confidence_min보다 낮으면 종류 칸에 검토 표시
+  결과는 문서 info.kind {value, confidence, source, matched}. 확신도가 kinds.confidence_min보다 낮거나 LLM이 고른·가른 종류(source llm)면 종류 칸에 검토 표시
   FLAG ('종류 확인'). 사람은 검토 화면에서 종류 칸 값을 확정·변경한다 (보통 칸 고치기 — 수정 이력·감사 로그 그대로).
   종류 칸에는 '필수 + 종류 이름 코드표' 기계 검수가 붙어 있어(app/fields.py _kinds) 빈 종류·모르는 종류도 표시된다.
 
@@ -80,12 +80,12 @@ def classify(schema, lines, b):
 
 
 def review_flags(d, schema):
-    """확신도가 낮은 종류 제안 → {종류 칸 flag_key: [FLAG]}. kinds 없는 스키마·제안 없는 문서(예전 철)는 빈 dict"""
+    """확신도가 낮거나 LLM이 고른·가른 종류 제안 → {종류 칸 flag_key: [FLAG]}. kinds 없는 스키마·제안 없는 문서(예전 철)는 빈 dict"""
     k = schema.get("kinds")
     kind = (d.get("info") or {}).get("kind")
     if not k or not isinstance(kind, dict):
         return {}
-    # 규칙 근거 없이 LLM이 고른 종류는 확신도와 상관없이 사람이 본다 — 확신도는 LLM이 스스로 낸 값이라 문서에 심은 글로
+    # LLM이 고르거나(규칙 없음) 가른(규칙 여럿) 종류는 확신도와 상관없이 사람이 본다 — 확신도는 LLM이 스스로 낸 값이라 문서에 심은 글로
     # 높일 수 있고, 종류 칸은 OCR 근거 확인 밖이다 (보안 리뷰 LLM01, https://github.com/reddol18/docflow/pull/197)
     if kind.get("source") == "llm" or float(kind.get("confidence") or 0) < k["confidence_min"]:
         return {fields.flag_key(kind_field(schema)): [FLAG]}
