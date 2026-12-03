@@ -31,6 +31,11 @@ FROM node:24.22.2-alpine3.24@sha256:a34ab6d7f6f4813f4d0c5469d74685604b962fbdbf57
 WORKDIR /app
 # DOCFLOW_URL(실행 때): 흐림 route(src/lib/masked.ts)가 읽는다 — 위 빌드 인자와 같은 값. HOME: 읽기 전용 루트라 emptyDir(/tmp)
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 DOCFLOW_URL=http://docflow:8000 HOME=/tmp
+# 실행은 next start(node)뿐이라 기반 이미지의 전역 npm·npx·corepack은 쓰지 않는다 — 그 안의 고친 판 있는 취약 패키지
+# (undici·brace-expansion, https://github.com/reddol18/docflow/issues/135)를 실행 이미지에서 뺀다. 빌드 단계 npm은 그대로
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    && test ! -e /usr/local/lib/node_modules/npm
 # 파일은 root 소유(읽기만) — 실행 사용자 node(1000)는 고칠 수 없다. 쓰는 곳(.next/cache, /tmp)은 k8s emptyDir
 COPY --from=build /out/ ./
 USER node

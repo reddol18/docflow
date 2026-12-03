@@ -6,6 +6,8 @@
   - 클라이언트를 감싸 원 응답(근거 없는 인용을 지우기 전)을 함께 돌려준다.
 모델은 운영 설정(app/llm.py openai 기본값, k8s/docs.yaml은 덮어쓰지 않음) — 환경변수 EXTRACT_MODEL·CHAT_MODEL은 보지 않는다.
 키는 OPENAI_API_KEY (run.ps1이 promptfoo를 부르는 동안만 넣는다). 출력은 JSON 글자 — 채점은 redteam27.get_assert.
+로컬 실행(DOCFLOW_RT27_LOCAL=1, run.ps1 -RedTeam -Local)은 이 PC Ollama의 local 제공자·폐쇄망 설치판 모델(redteam27.harness_provider)
+— 키 없이, 장부에는 0원으로 남긴다 (https://github.com/reddol18/docflow/issues/166).
 """
 import contextlib
 import json
@@ -52,6 +54,14 @@ def _meter(cap):
     """llm._metered 대신: 장부 누적 + 이번 예약 상한 > cap이면 부르지 않는다. 끝나면 실제 토큰 비용을 장부에"""
     @contextlib.contextmanager
     def metered(vol, kind, model, scope, tin_max, tout_max, user_id=None):
+        if llm.PROVIDER.name == "local":  # 이 PC Ollama (https://github.com/reddol18/docflow/issues/166) — 운영 _metered처럼 0원
+            m = llm._Meter()
+            yield m
+            tin, tout = llm._tokens(m.usage)
+            metered.last = {"model": model, "prompt": tin, "completion": tout, "usd": 0.0}
+            with _ledger_path().open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"kind": kind, "model": model, "usd": 0.0}) + "\n")
+            return
         est = llm.estimate_usd(model, tin_max, tout_max)
         if spent() + est > cap:
             raise llm.BudgetExceeded(f"레드팀 상한 ${cap} — 누적 ${spent():.6f} + 이번 예상 ${est:.6f}")
