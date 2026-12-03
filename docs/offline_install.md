@@ -17,6 +17,7 @@ https://github.com/reddol18/docflow/issues/81. 인터넷이 없는 현장에 묶
 | 바깥 송신 | `docflow-egress`의 공인 IP 443 규칙 삭제 → Ollama 11434만 | 〃 |
 | Ollama | `llm` 네임스페이스, egress 전부 차단, docs의 API·워커에서 11434만 받음 | `k8s/offline/llm.yaml` |
 | CoreDNS | 클러스터 바깥 이름을 위쪽 DNS로 넘기지 않음 (`forward` 삭제) | `k8s/offline/Corefile` |
+| 운영 추적 | Phoenix(`phoenix` 네임스페이스) 그대로 — 저장소는 docs Postgres의 DB `phoenix`, 나가는 곳은 Postgres 5432뿐, 원격 측정·외부 자원 끔 (https://github.com/reddol18/docflow/issues/23). 화면 `kubectl -n phoenix port-forward svc/phoenix 6006:6006` | `k8s/phoenix.yaml`, `scripts/offline/phoenix_db.sh` |
 
 GPU는 쓰지 않는다 (2026-11-21 결정, CPU만). 모델 3개는 묶음에 들어 있고 설치 노드의 `/var/lib/docflow/ollama`에 풀린다.
 모델 폴더는 읽기 전용으로 마운트한다. Ollama 0.40이 쓰는 `manifests-v2`·`metadata`만 emptyDir로 덮는다 (`k8s/offline/llm.yaml`).
@@ -41,11 +42,11 @@ sudo bash scripts/offline/build_bundle.sh <저장소> /mnt/e/dev/models /mnt/f/d
   - 빌드 출력 `Ollama 모델 일치(모델 폴더)`·`Ollama 모델 일치(묶음 tar)`, `CONTENTS.txt` '모델:' 줄에 lock의 파일 수·sha256을 적는다.
   - 모델을 바꿀 때만 `python3 -I scripts/offline/ollama_model_lock.py write <모델 폴더> scripts/offline/ollama_models.lock library/qwen2.5:7b library/qwen2.5vl:7b library/bge-m3:latest`로 다시 만들어 커밋한다.
   - `--refresh`는 lock이 바뀌었으면 있는 묶음의 모델 tar를 새 lock과 견주고, 같을 때만 갱신한다 (다르면 처음부터 다시 만든다).
-- 레지스트리 이미지(postgres·qdrant·redis·ollama)는 매니페스트의 다이제스트 그대로 `k3s ctr pull → export`로 넣는다.
+- 레지스트리 이미지(postgres·qdrant·redis·ollama·phoenix)는 매니페스트의 다이제스트 그대로 `k3s ctr pull → export`로 넣는다.
   docker save로 넣으면 다이제스트가 바뀌어 kubelet이 받으러 나간다.
 - k3s 설치 스크립트는 그 판의 태그에서 받아(`raw.githubusercontent.com/k3s-io/k3s/<판>/install.sh`) 고정 해시와 견준다. 판을 바꾸면 해시도 바꾼다.
 - 이미지 취약점: 묶음을 다 만든 뒤 **묶음 안 tar 그대로** trivy로 스캔한다 (`scripts/offline/scan_bundle.sh`).
-  - 대상: `images/*.tar.zst`(앱 이미지 docflow·docflow-web, ollama·postgres·qdrant·redis)와 `k3s/k3s-airgap-images-amd64.tar.zst`(k3s 시스템 이미지).
+  - 대상: `images/*.tar.zst`(앱 이미지 docflow·docflow-web, ollama·postgres·qdrant·redis·phoenix)와 `k3s/k3s-airgap-images-amd64.tar.zst`(k3s 시스템 이미지).
   - 레지스트리에서 태그로 다시 받지 않는다. 묶음에 든 것과 다를 수 있어서다.
   - tar를 따로 만든 containerd 네임스페이스에 잠깐 넣어 이미지 하나씩 나눈 뒤 `trivy image --input`으로 본다. 끝나면 지운다.
   - trivy는 `scripts/tool_pins.txt` linux-x86_64 줄로 확인한다.
@@ -95,7 +96,7 @@ sudo SUMS_SHA256=<값> REQUIRE_EGRESS_GUARD=1 bash <묶음>/scripts/install.sh
 4. CoreDNS Corefile을 바꾼다 (`coredns.yaml.skip`으로 k3s가 되돌리지 않게)
 5. 모델 풀기
 6. 내부 CA·서버 인증서·비밀값 만들기
-7. 매니페스트 적용·롤아웃
+7. 매니페스트 적용·롤아웃 — 그 뒤 `phoenix_db.sh`가 Phoenix 저장소(사용자·DB·Secret·CA)를 만들고 Phoenix를 다시 띄운다
 8. 첫 관리자 만들기 — 비밀번호는 `/root/docflow-admin-password`, 0600
 9. 이미지 받기 시도가 없었는지 확인
 

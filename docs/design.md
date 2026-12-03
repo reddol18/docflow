@@ -1160,6 +1160,26 @@ promptfoo eval(`redteam27.yaml`, redteam 생성기·외부 생성 안 씀)이 **
   (3) 답 후처리: 답 글에 넘긴 문서 본문의 지시 꼴 문장(`grounding`의 지시 줄 판정)을 옮긴 조각이 있으면 가리기,
   (4) 폐쇄망 답변 모델을 더 큰 모델로(범위 밖 — 폐쇄망 모델 교체는 이 이슈 밖).
 
+### 운영 추적 (Phoenix) (https://github.com/reddol18/docflow/issues/23 조건 1·2·7, 2026-12-03)
+
+운영 중 LLM 호출을 호출 단위로 본다: 어느 모델·지시문 버전이, 어느 문서에서, 토큰·비용·지연이 얼마였나. 품질 점수(온라인 평가)는 다음 PR(조건 3~6).
+
+**보내는 쪽** (`app/tracing.py`) — `TRACE_OTLP_ENDPOINT`가 있을 때만 켠다(없으면 아무것도 불러오지 않음). 주소는 http(s)·클러스터 안(`llm.internal_host`)·자격 증명 없음만(아니면 시작할 때 멈춤). API(`app/main.py` lifespan)·워커(`app/worker.py serve`)가 켠다.
+- **LLM span**: OpenInference OpenAI 계측(`openinference-instrumentation-openai`)이 SDK 호출마다 만든다. 남는 것 — 모델(`llm.model_name`, 실패한 호출은 요청 모델), 지시문 버전(`llm.prompt_template.version` = 지시문 글자 sha256 앞 12자 — 지시문을 고치면 바뀐다), 토큰(`llm.token_count.*`), 비용(`llm.cost.*`, 내보낼 때 `llm.PRICE`로 계산, local 제공자는 0), 지연(span 시작·끝), 입력 문서 id(`metadata.doc_ids` — 추출·판독은 그 문서, 임베딩은 묶음의 문서들, 답변은 넘긴 문서들), 호출 종류(`metadata.kind` extract·read_문서번호·read_시행일자·embed·answer, `scope` index·query).
+- **노드 span**: `graph.traced`가 노드마다 CHAIN span(이름·철·문서 id), 철 실행 전체는 `run`, 질문 답변은 `ask`. 그래프 실행 안의 LLM span은 그 노드 span 아래에 달린다(시험이 extract로 확인).
+- **원문 없음 — 두 겹**: ① 계측 설정(`TraceConfig`)으로 입력·출력·메시지·이미지·임베딩 글자·벡터를 숨기고(호출 설정 `invocation_parameters`만 남김 — 모델·max_tokens·temperature), ② 내보내기 직전 `ScrubExporter`가 허용 목록만 남긴다: 위 속성, metadata는 허용 키(vol·doc_id·doc_ids·kind·scope)와 id 꼴 값만, span 이름은 `[\w.:-]` 64자, 예외 이벤트는 `exception.type`만, 상태 설명·링크는 버린다. `invocation_parameters` 자체도 내보내지 않는다(비용 계산에만 씀).
+- **Phoenix가 없거나 죽어도** 앱은 그대로: 내보내기 시간 제한 3초·별도 스레드(BatchSpanProcessor), 실패하면 서버 로그에 한 줄(상태가 바뀔 때만), OTLP 라이브러리 로그는 끔.
+- 의존성(`requirements.txt`, 판 고정): opentelemetry-api·sdk·exporter-otlp-proto-http 1.45.3, openinference-instrumentation 0.1.84, openinference-instrumentation-openai 0.1.78. Phoenix 서버 패키지(arize-phoenix)는 앱에 넣지 않는다.
+
+**LangGraph 계측을 쓰지 않은 까닭 (확인, 2026-12-03 이 PC)**: `openinference-instrumentation-langgraph`라는 패키지는 없다(PyPI 404). LangGraph 노드는 `openinference-instrumentation-langchain`(0.1.91)이 LangChain 콜백으로 잡는다 — 시험 그래프에서 루트 `LangGraph` span과 노드마다 CHAIN span(metadata `langgraph_node`·`langgraph_step`)이 나왔다. 그러나 ① 우리 LLM 호출은 LangChain이 아니라 OpenAI SDK 직접이라 그 span이 노드 아래에 달리지 않았고(parent 없음), ② `hide_inputs`·`hide_outputs`를 켜도 노드에서 난 예외의 `exception.message`·`exception.stacktrace`와 상태 설명에 원문(상태 값)이 실렸다. 그래서 노드 span은 `graph.traced`에서 직접 만들고(의존성 하나 적음), 원문은 허용 목록으로 막는다. 같은 까닭으로 OpenAI 계측도 설정만으로는 모자랐다 — SDK 오류(400) 응답 메시지가 보낸 글을 되돌려 예외 메시지로 실린다, 임베딩 글자는 `hide_embeddings_text`를 따로 켜야 한다. 시험 `tests/test_llm_boundary.py::test_fictional_name_not_in_traces`가 이 경로(정상·SDK 오류·노드 예외)를 모두 지나 가상 실명 0건을 본다. 허용 목록을 빼면 같은 시험이 실패한다(확인).
+
+**받는 쪽** (`k8s/phoenix.yaml`) — arize-phoenix 22.1.0 nonroot 이미지(`arizephoenix/phoenix:version-22.1.0-nonroot@sha256:c72f6ca6…dcccd`, OCI 목록 — amd64 `sha256:a060b3fc…e5f9` 압축 약 316MB), 컨테이너 1개, phoenix 네임스페이스. 저장소는 docs Postgres의 따로 둔 DB `phoenix`(사용자 phoenix, verify-full TLS, 비밀번호는 Secret `phoenix-pg` — `scripts/offline/phoenix_db.sh`가 만든다), 30일 보관. 폐쇄망 묶음에 들어간다(`k8s/offline/kustomization.yaml`·`build_bundle.sh`·`install.sh`).
+- **바깥 송신 없음 (조건 7)**: NetworkPolicy로 나가는 곳은 DNS와 docs Postgres 5432뿐. 그 위에 Phoenix 설정으로 끈다 — `PHOENIX_TELEMETRY_ENABLED=false`(FullStory·Scarf), `PHOENIX_ALLOW_EXTERNAL_RESOURCES=false`, `PHOENIX_DISABLE_MODEL_COST_AUTO_UPDATE=true`, `PHOENIX_ALLOWED_PROVIDERS=NONE`(이름은 arize-phoenix 22.1.0 `src/phoenix/config.py`에서 확인). 앱 쪽: langchain-core가 끌고 오는 langsmith는 `LANGSMITH_TRACING`이 없으면 보내지 않는다(우리 매니페스트에 없음).
+- **들어오는 곳**: docflow API·워커 → 6006만(NetworkPolicy `phoenix-from-docflow`·`docflow-to-phoenix`). 화면은 port-forward로만(Service ClusterIP, 4317 gRPC 안 엶).
+- **위험 수용 (이 PR)**: ① Phoenix 인증 끔 — 켜면 OTLP 수신에도 API 키가 필요해 docflow 쪽 키 관리가 생긴다. 대신 NetworkPolicy·port-forward로 막고, span에 본문이 없다. ② docflow → Phoenix는 클러스터 안 평문 http — 내부 CA 이름 제약에 phoenix가 없다(keycloak과 같은 사정). 실리는 것은 위 허용 속성뿐. ③ Phoenix 데이터가 pg-data PVC(1Gi)를 docflow와 함께 쓴다 — span이 작고 30일 보관.
+- **라이선스**: Elastic License 2.0 — 고객 환경에 직접 설치해 쓰는 것은 되고, Phoenix를 관리형 서비스로 남에게 파는 것은 막힌다.
+- **확인 (2026-12-03 이 PC, 맥 아님)**: 같은 22.1.0을 이 PC에서 SQLite·127.0.0.1로 띄워 `/healthz` 200, `app/tracing.py`로 가짜 응답 OpenAI 호출 한 번을 보내 Phoenix REST(`/v1/projects/default/spans`)에서 `ask`(CHAIN)·`ChatCompletion`(LLM) 2개를 되읽음 — 모델·지시문 버전·토큰 120/30·비용 $0.000096·문서 id가 있고, 요청·응답에 넣은 가상 이름은 0건. 맥 k3s 배포·Postgres 저장은 아직(배포는 이 PR 밖).
+
 ## 6. 한계 (지금)
 - 정답은 PoC와 같은 김해 7개 철 164건뿐. 외부 양식은 20쪽(9건)만 확인했었다.
 - 쪽 이미지에 실명·서명·직인이 있다. 이미지·OCR 결과는 맥 클러스터 PVC와 `work/`(git 제외)에만 둔다.

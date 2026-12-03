@@ -28,3 +28,9 @@ redis==8.1.0
 fakeredis==2.40.0
 sortedcontainers==2.4.0
 lupa==2.8
+# 운영 추적 시험 (tests/test_tracing.py·test_llm_boundary.py, https://github.com/reddol18/docflow/issues/23). requirements.txt와 같은 판
+opentelemetry-api==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+openinference-instrumentation==0.1.84
+openinference-instrumentation-openai==0.1.78

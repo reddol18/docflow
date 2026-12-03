@@ -100,9 +100,11 @@ OCR 텍스트·색인 값에 심어진 문장이 추출과 검색 답변을 조�
 | `audit`·`usage` | 없음 | — |
 | `documents`·`edits`·LangGraph 체크포인트·`ask_request` | 있음 | 로그가 아니라 저장소 — 위 납품 후 삭제 범위·`/ask` 결과는 한 번 돌려준 뒤 지움 |
 | uvicorn 접근 로그 | 없음 — 질의 문자열을 뗀다 | 앱이 불러올 때 `uvicorn.access` 로거에 필터(`errors.AccessLogNoQuery`)를 건다: 모든 요청에서 `?` 뒤를 `?…`로. 접근 로그 자체(클라이언트·메서드·경로·상태)는 남는다. 질의는 여전히 URL에 있어 브라우저 기록·앞단 프록시 로그에는 남을 수 있다 (ASVS V8.3.1 판정은 그대로) |
-| 추적 (https://github.com/reddol18/docflow/issues/23 Phoenix) | 아직 없음 | 들일 때 LLM 입력·출력(OCR 텍스트·답 글)은 추적에 싣지 않고 https://github.com/reddol18/docflow/issues/23 완료 조건의 여섯 항목(모델·지시문 판·토큰·비용·지연·문서 id)만 남긴다. 아래 시험에 가짜 exporter를 더해 같은 0건을 확인한다 |
+| 추적 (https://github.com/reddol18/docflow/issues/23 Phoenix, `app/tracing.py`) | 없음 | `TRACE_OTLP_ENDPOINT`가 있을 때만 켠다(고객 환경 안 주소만). LLM span에는 여섯 항목(모델·지시문 버전·토큰·비용·지연·입력 문서 id)과 호출 종류, 노드 span에는 이름·철·문서 id·지연·예외 종류만. 두 겹: OpenInference 계측 설정이 입력·출력·메시지·이미지·임베딩 글자를 숨기고, 내보내기 직전 허용 목록이 다시 거른다(허용 속성만, metadata는 허용 키만, 예외는 종류만 — 메시지·스택·상태 설명은 버림). 허용 목록 없이 계측 설정만이면 예외 메시지(SDK 오류 응답·노드 예외)로 원문이 샌다(시험으로 확인) |
 
-시험: `tests/test_llm_boundary.py` — 메시지 구분자·경계 문구·끝 표시 흉내, 칸별 추출 확인(틀린 칸만 실패, 맞는 칸은 값 유지), 문서 1건만 틀린 응답(`run end`, `run error` 없음), 근거 표시 꼴·NFKC 변형·본문 글 유지·지운 자리 정리·경고, 가림 규칙(메시지 줄의 한글·한자·번호, 위치·소스 줄은 그대로, ExceptionGroup, 닫히지 않은 따옴표 + 한글 50,000자가 0.5초 안), 실제 uvicorn 접근 로그에 질의 글 없음, 가상 실명이 든 문서를 처리한 뒤 서버 로그·이벤트·감사·사용량 행에서 그 이름 0건.
+**운영 추적 (Phoenix, https://github.com/reddol18/docflow/issues/23)** — 서버는 `k8s/phoenix.yaml`(phoenix 네임스페이스, 저장소는 같은 Postgres의 따로 둔 DB `phoenix`). 올리기: `.\scripts\phoenix.ps1`(맥 — 디스크 확인 → `scripts/offline/phoenix_db.sh`가 사용자·DB·Secret·CA 준비 → apply). 화면: 맥에서 `kubectl port-forward -n phoenix svc/phoenix 6006:6006` → 이 PC에서 `ssh -L 6006:127.0.0.1:6006` → http://localhost:6006. 바깥 송신 없음(NetworkPolicy로 Postgres만 + 원격 측정·외부 자원·가격 받기 설정 끔). 폐쇄망 묶음에 이미지가 들어간다. 설계·확인한 것: `docs/design.md` '운영 추적 (Phoenix)'.
+
+시험: `tests/test_llm_boundary.py` — 메시지 구분자·경계 문구·끝 표시 흉내, 칸별 추출 확인(틀린 칸만 실패, 맞는 칸은 값 유지), 문서 1건만 틀린 응답(`run end`, `run error` 없음), 근거 표시 꼴·NFKC 변형·본문 글 유지·지운 자리 정리·경고, 가림 규칙(메시지 줄의 한글·한자·번호, 위치·소스 줄은 그대로, ExceptionGroup, 닫히지 않은 따옴표 + 한글 50,000자가 0.5초 안), 실제 uvicorn 접근 로그에 질의 글 없음, 가상 실명이 든 문서를 처리한 뒤 서버 로그·이벤트·감사·사용량 행에서 그 이름 0건, 같은 철을 실제 OpenAI SDK(가짜 HTTP 전송) + OpenInference 계측 + 메모리 exporter로 처리·답변·SDK 오류·노드 예외까지 낸 뒤 내보낸 추적 payload에서도 0건(`test_fictional_name_not_in_traces`). 추적 켜기·주소 규칙·Phoenix 꺼짐·허용 목록·매니페스트는 `tests/test_tracing.py`.
 
 ### 납품 형식 출력·일괄 삭제 (https://github.com/reddol18/docflow/issues/12)
 

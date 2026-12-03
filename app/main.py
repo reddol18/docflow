@@ -99,6 +99,7 @@ from app import (
     retrieval,  # 검색 순위 (https://github.com/reddol18/docflow/issues/61)
     runs,
     store,
+    tracing,
     workflow,
 )
 from app import fields as schema_fields  # 'fields'는 경로 함수 인자 이름(고친 칸 dict)으로 쓰인다
@@ -125,6 +126,7 @@ G = None
 @asynccontextmanager
 async def lifespan(_):
     global G
+    tracing.setup("docflow-api", cost=llm.cost_parts)  # TRACE_OTLP_ENDPOINT가 없으면 꺼짐 (공인 주소면 여기서 멈춤, app/tracing.py)
     store.init()
     saver = PostgresSaver(store.pool)
     saver.setup()

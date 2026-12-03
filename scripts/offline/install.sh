@@ -160,11 +160,16 @@ for s in pg-auth:password qdrant-api-key:api-key redis-auth:password; do
 done
 umask 022
 
-say "7/9 매니페스트 apply (docs·llm)"
+say "7/9 매니페스트 apply (docs·llm·phoenix)"
 $K apply -f "$B/manifests/docflow-offline.yaml" >/dev/null
 for d in llm/ollama docs/postgres docs/qdrant docs/redis docs/docflow docs/docflow-worker docs/web; do
   $K -n "${d%%/*}" rollout status "deploy/${d#*/}" --timeout=900s
 done
+# 운영 추적 Phoenix (https://github.com/reddol18/docflow/issues/23): 저장소(Postgres 사용자·DB phoenix, Secret, CA)를 Postgres가 뜬 뒤에
+# 만들고 다시 띄운다 — 그 전에는 Secret이 없어 기다리고 있다. docflow는 Phoenix 없이도 돈다 (추적만 빠짐)
+KUBECTL="$K" sh "$B/scripts/phoenix_db.sh"
+$K -n phoenix rollout restart deploy/phoenix >/dev/null
+$K -n phoenix rollout status deploy/phoenix --timeout=600s
 
 say "8/9 첫 관리자 ($ADMIN_USER)"
 PW=/root/docflow-admin-password
@@ -181,3 +186,4 @@ if $K get events -A 2>/dev/null | grep -iE 'Pulling|ErrImagePull|ImagePullBackOf
   echo "!! 이미지 받기 시도가 있었다 — 묶음에 빠진 이미지" >&2; exit 1
 fi
 say "끝. 접속(root로 — kubeconfig 0600): sudo k3s kubectl -n docs port-forward svc/docflow 8000:8000 (API) / svc/web 8443:8443 (화면)"
+say "    추적 화면(Phoenix): sudo k3s kubectl -n phoenix port-forward svc/phoenix 6006:6006 → http://127.0.0.1:6006"

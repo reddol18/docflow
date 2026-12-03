@@ -543,3 +543,124 @@ def test_fictional_name_not_in_logs(tmp_path, monkeypatch, capsys):
     assert "[graph] extract 응답 형식 오류" in logs and "[error] 가상 처리" in logs  # 로그는 실제로 찍혔다
     payloads = json.dumps([rec.events, rec.audits, rec.usage], ensure_ascii=False, default=str)
     assert logs.count(NAME) == 0 and payloads.count(NAME) == 0
+
+
+# ---------- 추적 payload (https://github.com/reddol18/docflow/issues/23 조건 2·7 — README '로그·추적에 남는 원문') ----------
+
+def sdk_client(extract_reply, answer_reply, fail_if=None):
+    """실제 OpenAI SDK 클라이언트 + 가짜 HTTP 전송 (httpx.MockTransport) — OpenInference 계측은 SDK 호출을 감싸므로
+    가짜 객체(_fake_client)가 아니라 SDK를 거쳐야 span이 생긴다. 네트워크는 쓰지 않는다.
+    fail_if(인자)가 참이면 400 오류(메시지에 받은 글을 되돌려 줌 — 오류 메시지로 원문이 새는 경로)"""
+    import httpx
+    from openai import OpenAI
+
+    def handler(req):
+        a = json.loads(req.content)
+        usage = {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16}
+        if req.url.path.endswith("/embeddings"):
+            data = [{"object": "embedding", "index": i, "embedding": [0.0]} for i, _ in enumerate(a["input"])]
+            return httpx.Response(200, json={"object": "list", "model": a["model"], "data": data,
+                                             "usage": {"prompt_tokens": 7, "total_tokens": 7}})
+        if fail_if and fail_if(a):
+            return httpx.Response(400, json={"error": {"message": f"가상 오류: {json.dumps(a, ensure_ascii=False)[:300]}",
+                                                       "type": "invalid_request_error"}})
+        if "response_format" in a:
+            content = extract_reply(a)
+        elif a.get("logprobs"):
+            content = f"{NAME} 55142-1"  # 손글씨 칸 판독 답에도 이름
+        else:
+            content = answer_reply(a)
+        return httpx.Response(200, json={"id": "x", "object": "chat.completion", "created": 1, "model": a["model"], "usage": usage,
+                                         "choices": [{"index": 0, "finish_reason": "stop", "logprobs": None,
+                                                      "message": {"role": "assistant", "content": content}}]})
+    return OpenAI(api_key="unused", base_url="http://127.0.0.1:9/v1", max_retries=0,
+                  http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+@pytest.fixture
+def traces():
+    """추적을 시험 exporter(메모리)로 켠다 — 내보내기 직전 허용 목록(tracing.ScrubExporter)을 거친 span이 모인다"""
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from app import tracing
+    exp = InMemorySpanExporter()
+    assert tracing.setup("docflow-test", env={}, exporter=exp, cost=llm.cost_parts, batch=False)
+    try:
+        yield exp
+    finally:
+        tracing.shutdown()
+
+
+def span_payload(spans):
+    """내보낸 span 전부를 글자로 (이름·속성·이벤트·상태 설명·리소스). ensure_ascii=False — 한글이 \\uXXXX로 숨지 않게"""
+    return json.dumps([{"name": s.name, "attributes": dict(s.attributes or {}), "status": s.status.description,
+                        "events": [{"name": e.name, "attributes": dict(e.attributes or {})} for e in s.events],
+                        "resource": dict(s.resource.attributes)} for s in spans], ensure_ascii=False, default=str)
+
+
+def test_fictional_name_not_in_traces(tmp_path, monkeypatch, traces):
+    """test_fictional_name_not_in_logs와 같은 철(가상 실명이 OCR·추출 응답·손글씨 판독·답변에 있음)을 실제 OpenAI SDK + OpenInference
+    계측으로 처리 + 답변 + 실명이 든 SDK 오류 응답 + 실명이 든 예외 → 내보낸 추적 payload에 그 이름 0건.
+    그리고 LLM span마다 모델·지시문 버전·토큰·비용·지연·입력 문서 id가, 그래프 노드마다 span이 있다 (조건 2 측정의 시험판)"""
+    from app import tracing
+    use(monkeypatch, LOCAL)
+    rec = _volume(tmp_path, monkeypatch, lambda p: [f"가상 줄 {p}", f"수신 {NAME} 귀하", f"담당 {NAME}"])
+    good = json.loads(GOOD_EXTRACT)
+    good["recipient"] = {"value": NAME, "confidence": 0.9}
+    seen = []
+
+    def reply(a):
+        user = a["messages"][1]["content"]
+        assert NAME in user  # 실명이 실제로 LLM 입력까지 갔다 (시험이 헛돌지 않게)
+        seen.append("extract")
+        return json.dumps(BAD["칸 값이 문자열"] if "v1-0002" in user else good, ensure_ascii=False)
+    client = sdk_client(reply, lambda a: f"{NAME}에게 보냈다 [v1/v1-0001]",
+                        fail_if=lambda a: "오류 질문" in json.dumps(a, ensure_ascii=False))
+    monkeypatch.setattr(llm, "client", lambda: client)
+    assert _run(monkeypatch, rec, "auto") == "ok"
+    assert len(seen) == 3
+    with tracing.span("ask"):
+        text, _ = llm.answer("가상 질문", [{**d, "body": f"수신 {NAME}"} for d in rec.saved])
+    assert NAME in text  # 답 글에는 있다 — 추적이 아님
+    import openai
+    with pytest.raises(openai.BadRequestError), tracing.span("ask"):  # SDK 오류: 응답 메시지에 받은 글(실명)이 되돌아온다
+        llm.answer(f"오류 질문 {NAME}", [{**d, "body": f"수신 {NAME}"} for d in rec.saved])
+    with pytest.raises(KeyError), tracing.span("probe", "v1", "v1-0001"):
+        raise KeyError(NAME)
+
+    spans = traces.get_finished_spans()
+    payload = span_payload(spans)
+    assert payload.count(NAME) == 0
+    for bad in ("__REDACTED__", "data:image", "input.value", "output.value", "llm.input_messages", "embedding.text", "가상 줄"):
+        assert bad not in payload, bad
+
+    by_kind = {}
+    for s in spans:
+        by_kind.setdefault(s.attributes.get("openinference.span.kind"), []).append(s)
+    nodes = {s.name for s in by_kind["CHAIN"]}
+    assert {"run", "ocr", "split", "extract", "locate", "read", "merge", "validate", "index", "ask", "probe"} <= nodes
+    llm_spans = by_kind["LLM"]
+    assert len(llm_spans) >= 3 + 6 + 2  # 추출 3 + 손글씨 칸(문서번호·일자) 3×2 + 답변 2
+    from opentelemetry.trace import StatusCode
+    failed = [s for s in llm_spans if s.status.status_code == StatusCode.ERROR]
+    assert len(failed) == 1 and failed[0].attributes["llm.model_name"] == LOCAL["CHAT_MODEL"]  # 실패한 호출도 요청 모델
+    for s in llm_spans + by_kind["EMBEDDING"]:
+        a, meta = s.attributes, json.loads(s.attributes["metadata"])
+        assert a.get("llm.model_name") or a.get("embedding.model_name")
+        if s not in failed:  # 실패한 호출은 응답이 없어 토큰·비용이 없다
+            assert a["llm.token_count.prompt"] > 0 and a["llm.cost.total"] == 0.0  # local 제공자 = 0원
+        assert s.end_time >= s.start_time  # 지연
+        assert meta["kind"] and meta["scope"]
+        if meta["kind"] == "answer":
+            assert meta["doc_ids"][0].startswith("v1/") and a["llm.prompt_template.version"] == \
+                tracing.prompt_version(llm.ANSWER_PROMPT, llm.ANSWER_REMINDER)
+        elif meta["kind"] == "embed":
+            assert meta["doc_ids"] == ["v1-0001", "v1-0002", "v1-0003"]
+        else:  # 추출·손글씨 칸: 그 문서
+            assert meta["vol"] == "v1" and meta["doc_id"] in PAGES and len(a["llm.prompt_template.version"]) == 12
+    # LLM span은 그 노드 span 아래에 달린다 (추출 호출 → extract 노드)
+    by_id = {s.context.span_id: s for s in spans}
+    ex = [s for s in llm_spans if json.loads(s.attributes["metadata"])["kind"] == "extract"]
+    assert all(by_id[s.parent.span_id].name == "extract" for s in ex)
+    errs = [s for s in spans if s.events]
+    assert errs and all(set(e.attributes) <= {"exception.type"} for s in errs for e in s.events)

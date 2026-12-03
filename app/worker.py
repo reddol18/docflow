@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.types import Command
 
-from app import cancel, errors, jobqueue, llm, runs, store
+from app import cancel, errors, jobqueue, llm, runs, store, tracing
 from app import upload as uploads
 from app.jobqueue import ASK, GRAPH, OCR_PAGE, NewJob
 
@@ -64,7 +64,8 @@ def execute(main, vol, inp, user, invoke=True, claim=lambda outcome: True):
     그 밖의 예외는 그대로 올린다 (워커가 재시도·마지막이면 오류로 닫는다)"""
     try:
         if invoke:
-            main.G.invoke(inp, main.cfg(vol))
+            with tracing.span("run", vol):  # 추적: 철 실행 하나 = run span 하나, 노드·LLM span이 그 아래 (app/tracing.py)
+                main.G.invoke(inp, main.cfg(vol))
     except llm.BudgetExceeded as e:
         print(f"run {vol} budget stop: {e}", file=sys.stderr, flush=True)
         if claim("budget"):
@@ -363,7 +364,8 @@ class Worker:
         user = SimpleNamespace(id=r["user_id"], username=r["username"] or "dev")
         with Keeper(self.q, job, spec.heartbeat, spec.idle, row_beat=lambda: runs.ask_beat(job.ref, token)) as keep:
             try:
-                out = main.ask_answer(r["q"], r["year_from"], r["year_to"], user)
+                with tracing.span("ask"):  # 추적: 질의 임베딩·답변 호출을 한 묶음으로 (질문 글은 싣지 않는다)
+                    out = main.ask_answer(r["q"], r["year_from"], r["year_to"], user)
             except llm.BudgetExceeded:
                 keep.settle(lambda: runs.ask_done(job.ref, None, "budget", token))
             except llm.LLMOff:
@@ -459,6 +461,7 @@ def serve():
     """`python -m app.worker` — 종류마다 스레드 + 감시, SIGTERM이면 지금 작업을 끝내고 멈춘다 (못 끝낸 작업은 되찾기가 잇는다)"""
     from app import graph as flow
     main = _main()
+    tracing.setup("docflow-worker", cost=llm.cost_parts)  # TRACE_OTLP_ENDPOINT가 없으면 꺼짐 (공인 주소면 여기서 멈춤)
     store.init()
     saver = FencedSaver(store.pool)
     saver.setup()

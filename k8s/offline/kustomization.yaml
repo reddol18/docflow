@@ -12,6 +12,9 @@ kind: Kustomization
 resources:
   - ../docs.yaml
   - llm.yaml
+  # 운영 추적 Phoenix (https://github.com/reddol18/docflow/issues/23) — 그대로 싣는다 (바깥 송신 없음, 저장소는 같은 Postgres).
+  # 저장소 준비(사용자·DB·Secret·CA)는 install.sh가 scripts/offline/phoenix_db.sh로
+  - ../phoenix.yaml
 patches:
   # API·워커 LLM 설정을 폐쇄망 값으로 — 두 곳이 같아야 한다 (k8s/docs.yaml 주석과 같음).
   # LLM_TIMEOUT_SECONDS: GPU 없이 CPU로 7B를 돌리면 추출 한 번이 1~3분 걸린다 (app/llm.py local_timeout).

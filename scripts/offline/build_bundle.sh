@@ -11,13 +11,13 @@
 # 묶음 = <묶음 폴더>/docflow-offline-<커밋>/ (설치 절차: docs/offline_install.md)
 #   k3s/       k3s 바이너리·airgap 이미지·설치 스크립트 (K3S_VERSION, 내려받은 sha256sum 파일로 확인)
 #   images/    앱 이미지 docflow:dev·docflow-web:dev(이 커밋을 git archive로 꺼내 빌드) + 레지스트리 이미지
-#              postgres·qdrant·redis·ollama — k8s 매니페스트의 다이제스트 그대로(k3s ctr pull → export, 다이제스트가 바뀌지 않게)
+#              postgres·qdrant·redis·ollama·phoenix — k8s 매니페스트의 다이제스트 그대로(k3s ctr pull → export, 다이제스트가 바뀌지 않게)
 #   models/    Ollama 모델 3개(qwen2.5:7b·qwen2.5vl:7b·bge-m3) manifest + blob. 모델 폴더는 읽기만 한다.
 #              실을 모델·파일·sha256은 scripts/offline/ollama_models.lock에 고정 — 묶기 전 모델 폴더, 묶은 뒤 tar를 견주고
 #              다르면 멈춘다 (https://github.com/reddol18/docflow/issues/160, #102 방식. scripts/offline/ollama_model_lock.py)
 #   debs/      설치·증거 도구 (iptables·conntrack·tcpdump와 그 의존 .deb) — 설치할 곳에 없을 때만 dpkg로 넣는다
 #   manifests/ docflow-offline.yaml(k8s/offline 덧씌움을 푼 것)·Corefile
-#   scripts/   install.sh·egress_guard.sh·evidence.sh·smoke_test.sh (이 폴더 그대로)
+#   scripts/   install.sh·egress_guard.sh·evidence.sh·smoke_test.sh·phoenix_db.sh (이 폴더 그대로)
 #   CONTENTS.txt(내용·크기), SHA256SUMS(설치할 때 sha256sum -c)
 #   끝에 묶음 tar를 trivy로 스캔한다 (scripts/offline/scan_bundle.sh, 결과는 묶음 밖)
 # 디스크: 시작 전에 묶음 폴더와 / 여유를 확인하고 모자라면 멈춘다 (records_poc/CLAUDE.md '디스크 여유 확인').
@@ -43,7 +43,7 @@ need() { local d=$1 want=$2 have; have=$(free_gb "$d"); say "디스크 $d 여유
 put_scripts() { # 소스 폴더 → 묶음: 풀어 둔 매니페스트·Corefile·스크립트·설치 문서
   k3s kubectl kustomize --load-restrictor LoadRestrictionsNone "$1/k8s/offline" > "$2/manifests/docflow-offline.yaml"
   tr -d '\r' < "$1/k8s/offline/Corefile" > "$2/manifests/Corefile"
-  for s in install.sh egress_guard.sh evidence.sh smoke_test.sh; do tr -d '\r' < "$1/scripts/offline/$s" > "$2/scripts/$s"; chmod +x "$2/scripts/$s"; done
+  for s in install.sh egress_guard.sh evidence.sh smoke_test.sh phoenix_db.sh; do tr -d '\r' < "$1/scripts/offline/$s" > "$2/scripts/$s"; chmod +x "$2/scripts/$s"; done
   cp "$1/docs/offline_install.md" "$2/"
 }
 write_index() { # 묶음 폴더, 머리 글(표준 입력) → CONTENTS.txt·SHA256SUMS
@@ -86,7 +86,7 @@ if [ "$REPO" = --refresh ]; then
   REPO=$MODELS; OLD_B=${OUTROOT%/}
   OLD=$(basename "$OLD_B" | sed 's/^docflow-offline-//')
   NEW=$(git -C "$REPO" rev-parse --short=12 HEAD)
-  git -C "$REPO" diff --quiet "$OLD" HEAD -- app Dockerfile .dockerignore frontend requirements.txt requirements.lock k8s/docs.yaml k8s/offline/llm.yaml \
+  git -C "$REPO" diff --quiet "$OLD" HEAD -- app Dockerfile .dockerignore frontend requirements.txt requirements.lock k8s/docs.yaml k8s/offline/llm.yaml k8s/phoenix.yaml \
     || { echo "커밋 $OLD → $NEW 사이에 이미지에 드는 파일이 바뀜 — --refresh 말고 처음부터 다시 만든다" >&2; exit 1; }
   SRC=$(mktemp -d /root/docflow-src.XXXXXX); trap 'rm -rf "$SRC"' EXIT
   git -C "$REPO" archive --format=tar HEAD | tar -x -C "$SRC"
@@ -153,7 +153,8 @@ for img in docflow:dev docflow-web:dev; do
 done
 
 # ---- 레지스트리 이미지 (매니페스트의 다이제스트 그대로) ----
-mapfile -t REFS < <(grep -hoE 'image: [^ ]+@sha256:[0-9a-f]{64}' "$SRC/k8s/docs.yaml" "$SRC/k8s/offline/llm.yaml" | awk '{print $2}' | sort -u)
+# phoenix.yaml: 운영 추적 Phoenix (https://github.com/reddol18/docflow/issues/23) — k8s/offline 덧씌움이 함께 싣는다
+mapfile -t REFS < <(grep -hoE 'image: [^ ]+@sha256:[0-9a-f]{64}' "$SRC/k8s/docs.yaml" "$SRC/k8s/offline/llm.yaml" "$SRC/k8s/phoenix.yaml" | awk '{print $2}' | sort -u)
 for ref in "${REFS[@]}"; do
   full=$ref; case "$ref" in */*) full="docker.io/$ref" ;; *) full="docker.io/library/$ref" ;; esac
   name=$(basename "${ref%%@*}" | tr ':' '_')
