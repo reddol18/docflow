@@ -7,6 +7,10 @@
   },
   "overrides": {
     "@hono/node-server": ">=2.1.6 <3",
-    "basic-ftp": ">=6.2.4 <7"
+    "basic-ftp": ">=6.2.4 <7",
+    "cross-spawn": ">=7.1.0 <8",
+    "engine.io": ">=6.6.12 <7",
+    "fast-xml-parser": ">=5.12.1 <6",
+    "ws": ">=8.23.0 <9"
   }
 }
