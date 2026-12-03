@@ -247,11 +247,13 @@ def test_phoenix_db_dry_run_flag_fits_kubectl(old, dry):
     if RUNNER is None:
         pytest.skip("sh도 WSL도 없음")
     code = (
-        'B=$(mktemp -d); mkdir -p "$B/bin" "$B/state"; export FAKE="$B/state" OLD=' + old + ';'
+        # 실제 클러스터로 새지 않게: KUBECTL 지우고 KUBECONFIG 없음. 임시 폴더는 trap으로 지운다
+        'unset KUBECTL; export KUBECONFIG=/dev/null; B=$(mktemp -d); trap \'rm -rf "$B"\' EXIT;'
+        ' mkdir -p "$B/bin" "$B/state"; export FAKE="$B/state" OLD=' + old + ';'
         " cat > \"$B/bin/kubectl\" <<'EOF'\n" + FAKE_KUBECTL_PHX + "EOF\n"
         'chmod +x "$B/bin/kubectl"; tr -d "\\r" < scripts/offline/phoenix_db.sh > "$B/phoenix_db.sh";'
         ' PATH="$B/bin:$PATH" sh "$B/phoenix_db.sh"; echo "rc=$?"; echo "--calls"; cat "$FAKE/calls";'
-        ' echo "--applied"; cat "$FAKE/applied" 2>/dev/null; rm -rf "$B"'
+        ' echo "--applied"; cat "$FAKE/applied" 2>/dev/null'
     )
     _, out = run_code(code)
     assert "rc=0" in out, out
@@ -260,3 +262,4 @@ def test_phoenix_db_dry_run_flag_fits_kubectl(old, dry):
     assert len(cm) == 1 and cm[0].split()[-3:] == [dry, "-o", "yaml"], calls
     assert "kind: ConfigMap" in out.split("--applied", 1)[1]
     assert any(c.startswith("-n docs exec -i deploy/postgres ") for c in calls)
+    assert "abc123" not in "\n".join(calls) and "abc123" not in out  # 가짜 비밀번호가 명령줄·출력에 없음
