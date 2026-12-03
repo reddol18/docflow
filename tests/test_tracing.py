@@ -225,7 +225,8 @@ def test_phoenix_in_offline_bundle():
 # 가짜 kubectl — phoenix_db.sh가 부르는 것만. OLD=1이면 맥의 1.15처럼 '--dry-run=client'를 거절한다
 FAKE_KUBECTL_PHX = r"""#!/bin/sh
 echo "$*" >> "$FAKE/calls"
-case " $* " in *" --dry-run=client "*) [ "$OLD" = 1 ] && { echo 'error: invalid argument "client" for "--dry-run" flag' >&2; exit 1; } ;; esac
+case " $* " in *" --dry-run=client "*)
+  [ "$OLD" = 1 ] && { echo 'error: invalid argument "client" for "--dry-run" flag' >&2; exit 1; } ;; esac
 case "$*" in
   "get namespace phoenix"|"-n phoenix get secret phoenix-pg") exit 0 ;;
   "-n docs get configmap docflow-ca -o jsonpath="*) echo "FAKE-CA" ;;
