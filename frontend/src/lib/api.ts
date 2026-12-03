@@ -43,8 +43,49 @@ export type FieldDef = {
   // 칸 검증 규칙 (https://github.com/reddol18/docflow/issues/87). reasons = 이 칸에 붙을 수 있는 기계 검수 표시 사유 글자
   validate?: { rules: string[]; reasons: string[] } | null;
 };
+// 문건 종류 (https://github.com/reddol18/docflow/issues/90) — 스키마에 kinds가 있을 때만. field = 종류 칸 이름(rule kind)
+export type KindDef = { name: string; description: string; list: { title: string; columns: string[] } | null };
+export type KindsConfig = {
+  field: string;
+  confidence_min: number;
+  order_field: string | null; // 목록 순서 칸 (정수)
+  exclude_field: string | null; // 예외 사유 칸 — 사유가 적힌 건은 목록에서 빠진다
+  pages_field: string | null;
+  items: KindDef[];
+};
 // machine_flag_prefix: 기계 검수 표시 사유의 머리 (서버 상수, https://github.com/reddol18/docflow/issues/87)
-export type Schema = { name: string; search_columns: string[]; machine_flag_prefix?: string; fields: FieldDef[] };
+export type Schema = {
+  name: string;
+  search_columns: string[];
+  machine_flag_prefix?: string;
+  kinds?: KindsConfig;
+  fields: FieldDef[];
+};
+// 건의 종류 제안 (서버 app/kinds.py classify): 규칙(rule) 먼저, 없으면 LLM, 둘 다 없으면 none
+export type KindGuess = { value: string; confidence: number; source: "rule" | "llm" | "none"; matched: string[] };
+// GET /volumes/{vol}/kinds
+export type KindRow = { no: number; doc_id: string; first_page: string; pages: number | null; order: number | null; cells: (string | number)[] };
+export type KindsView = {
+  vol: string;
+  stage: Stage;
+  lists: { kind: string; title: string; columns: string[]; rows: KindRow[] }[];
+  excluded: { kind: string; doc_id: string; first_page: string; pages: number | null; reason: string }[];
+  unclassified: { doc_id: string; first_page: string; pages: number | null; value: string }[];
+  kinds: { name: string; list: string | null; docs: number; pages: number; excluded_docs: number; excluded_pages: number }[];
+  reconcile: {
+    volume_pages: number;
+    listed_pages: number;
+    excluded_pages: number;
+    unlisted_pages: number;
+    unclassified_pages: number;
+    total: number;
+    diff: number;
+    orphan_pages: number;
+    bad_pages: string[];
+    match: boolean;
+  };
+  problems: { doc_id: string; column: string; kind: string }[];
+};
 
 export type Doc = {
   doc_id: string;
@@ -63,6 +104,7 @@ export type Doc = {
     recipient_fix: string;
     head_ratio: number;
     box_fail: Record<string, string>;
+    kind?: KindGuess; // 스키마에 kinds가 있을 때만
   };
   flags: Partial<Record<string, string[]>>;
   reviewed?: boolean;
@@ -286,6 +328,7 @@ export const api = {
   volume: (vol: string) => call<VolumeSummary>(`/volumes/${enc(vol)}`),
   schema: () => call<Schema>("/schema"),
   documents: (vol: string) => call<Doc[]>(`/volumes/${enc(vol)}/documents`),
+  kinds: (vol: string) => call<KindsView>(`/volumes/${enc(vol)}/kinds`),
   events: (vol: string, after: number) => call<GraphEvent[]>(`/volumes/${enc(vol)}/events?after=${after}`),
   upload: (vol: string, files: File[]) => {
     const fd = new FormData();
@@ -396,6 +439,7 @@ const reportQuery = (dayFrom?: string, dayTo?: string) => {
 };
 export const reportCsv = (dayFrom?: string, dayTo?: string) => `/api/report.csv?${reportQuery(dayFrom, dayTo)}`;
 
+export const kindsXlsx = (vol: string) => `/api/export/kinds.xlsx?vol=${enc(vol)}`;
 export const headImage = (vol: string, page: string) => `/api/head/${enc(vol)}/${enc(page)}`;
 // cell = FieldDef.hw (잘라낸 손글씨 칸 — 칸 이름이 아니다)
 export const cropImage = (vol: string, docId: string, cell: string) =>

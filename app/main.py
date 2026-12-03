@@ -39,6 +39,8 @@
   GET   /export/check                  출력 전 검증 (?vol=…, 없으면 끝난 철 전부): 필수 빈칸·형식 위반·검토 안 끝난 건·칸 규칙 위반
   GET   /export.xlsx                   납품 양식 엑셀 (철 목록·건 색인 시트, 쪽 순서 유지) — 관리자
   GET   /export/errors.xlsx            검수 오류목록 엑셀 (?vol=…, 문서·칸·오류 내용·수정 전후 값·담당자·조치일·재검수 판정) — 관리자
+  GET   /volumes/{vol}/kinds           문건 종류별 목록·제외·미분류·면수 대조 (스키마에 kinds가 있을 때만, 없으면 404)
+  GET   /export/kinds.xlsx             종류별 목록 엑셀 (?vol=…, 목록마다 시트 + 제외 목록 + 면수 대조) — 관리자
   DELETE /volumes/{vol}                납품 뒤 사업 데이터 일괄 삭제 (?confirm=철 이름, 내보낸 철만) — 관리자
   /auth/*                              로그인·로그아웃·OIDC (app/auth.py)
 머리말 목록은 시험(`tests/test_input.py`)이 실제 라우트와 비교한다 (https://github.com/reddol18/docflow/issues/49).
@@ -89,6 +91,7 @@ from app import (
     flags,
     inspection,
     jobqueue,
+    kinds,
     layout,
     llm,
     ocr,
@@ -1484,6 +1487,9 @@ EXPORT_TEMPLATE = export.load_template()  # 양식 매핑이 틀리면 시작할
 RULES = bool(field_rules.ruled(schema_fields.SCHEMA))  # 칸 검증 규칙이 있으면 출력 전 검증에 rule 건수 칸 (https://github.com/reddol18/docflow/issues/87)
 EXPORT_VOLS_MAX = 200
 VolList = Annotated[list[str], Query(default_factory=list)]
+# 문건 종류별 목록 양식 (스키마 kinds.items[].list, https://github.com/reddol18/docflow/issues/90) — 틀리면 시작할 때 멈춘다
+KIND_LISTS = kinds.load_lists(schema_fields.SCHEMA)
+DOC_KINDS = kinds.enabled(schema_fields.SCHEMA)  # 출력 전 검증에 면수 대조 불일치 철 수 칸(kind_pages)
 
 
 def _export_volumes(vols, need_done):
@@ -1534,9 +1540,10 @@ def export_check(_: Viewer, vol: VolList):
     """출력 전 검증: 필수 열 빈칸·형식 위반·검토 안 끝난 건(·흐름 설정에 따라 미확정 건) 수와 어느 문서·열인지"""
     volumes, stages = _export_volumes(vol, need_done=False)
     _, problems = export.build(EXPORT_TEMPLATE, volumes, _unconfirmed(volumes, stages), schema_fields.SCHEMA)
+    problems += kinds.problems(schema_fields.SCHEMA, KIND_LISTS, volumes)  # 면수 대조 불일치 (kinds 없는 스키마는 없음)
     return {"template": EXPORT_TEMPLATE["name"], "volumes": [{"vol": v, "stage": stages[v], "docs": len(d)}
                                                              for v, _, d in volumes],
-            **export.summary(problems, WORKFLOW["count_unconfirmed"], RULES)}
+            **export.summary(problems, WORKFLOW["count_unconfirmed"], RULES, DOC_KINDS)}
 
 
 @app.get("/export.xlsx")
@@ -1546,6 +1553,7 @@ def export_xlsx(user: Admin, vol: VolList):
     with audited(user, "export_request", None, vols=len(vol)) as info:
         volumes, stages = _export_volumes(vol, need_done=True)
         sheets, problems = export.build(EXPORT_TEMPLATE, volumes, _unconfirmed(volumes, stages), schema_fields.SCHEMA)
+        problems += kinds.problems(schema_fields.SCHEMA, KIND_LISTS, volumes)  # 출력 전 검증과 같은 문제 (일괄 삭제 근거)
         body = export.to_xlsx(sheets)
         info.update(volumes=len(volumes), problems=len(problems))
     for v, _, docs in volumes:  # 철마다 출력 기록 — 일괄 삭제는 지금 내용을 문제 없이 내보낸 철만 받는다
@@ -1600,6 +1608,44 @@ def _error_list(vol, info):
     body = export.to_xlsx(error_list.build(ERROR_TEMPLATE, rows, key))
     info.update(volumes=len(volumes), rows=len(rows))
     return body, per_vol
+
+
+# ---------- 문건 종류별 목록 (https://github.com/reddol18/docflow/issues/90) ----------
+def _need_kinds():
+    if not DOC_KINDS:
+        raise HTTPException(404, "이 색인 스키마에는 문건 종류(kinds)가 없음")
+
+
+@app.get("/volumes/{vol}/kinds")
+def volume_kinds(vol: str, _: Viewer):
+    """철 하나의 종류별 목록(순서·번호·목록 칸 값)·제외(사유)·미분류·면수 대조 — app/kinds.py volume_view.
+    순서·제외·종류 확정은 보통 칸 고치기(PATCH /documents, 검토 제출)로 한다 — 여기는 읽기만"""
+    _need_kinds()
+    check(vol)
+    snap = G.get_state(cfg(vol))
+    vals = snap.values or {}
+    return {"stage": _stage(vol, snap),
+            **kinds.volume_view(schema_fields.SCHEMA, KIND_LISTS, vol, vals.get("pages", []), vals.get("docs", []))}
+
+
+@app.get("/export/kinds.xlsx")
+@audit_as("kinds_export_request")
+def export_kinds(user: Admin, vol: VolList):
+    """종류별 목록 엑셀 — 목록이 있는 종류마다 시트(철 차례, 번호는 철마다 1부터), 제외 목록(예외 사유), 면수 대조.
+    색인이 끝난 철만(아니면 409). 관리자만 (납품 엑셀과 같은 권한 — 철 전체 값이 담긴 반출 파일). 납품 출력 기록(일괄 삭제
+    근거)에는 넣지 않는다. 감사 로그: 요청(철 수·행 수) + 철마다"""
+    with audited(user, "kinds_export_request", None, vols=len(vol)) as info:
+        _need_kinds()
+        if not vol and len(volume_names()) > EXPORT_VOLS_MAX:
+            raise HTTPException(400, f"철이 {EXPORT_VOLS_MAX}개를 넘음 — vol로 철을 지정한다")
+        volumes, _ = _export_volumes(vol, need_done=True)
+        sheets = kinds.sheets(schema_fields.SCHEMA, KIND_LISTS, volumes)
+        body = export.to_xlsx(sheets)
+        info.update(volumes=len(volumes), rows=sum(len(r) - 1 for r in sheets.values()))
+    for v, _, docs in volumes:
+        audit_safe(user, "kinds_export", v, None, "ok", docs=len(docs))
+    name = f"docflow_kinds_{dt.datetime.now(store.KST):%Y%m%d_%H%M}.xlsx"
+    return Response(body, media_type=XLSX_TYPE, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.delete("/volumes/{vol}")
@@ -1867,9 +1913,20 @@ def schema_view(_: Viewer):
       crop  보여 줄 잘라 둔 원본 줄 (/crops/{vol}/{doc_id}_{crop}.png — 수신·제목, 못 찾은 문서는 파일 없음 404). 없으면 null
       search_columns  검색 결과 열 (스키마 search.columns, 기본 보이는 칸 전부)
       validate  칸 검증 규칙 {rules, reasons} (규칙 없는 칸은 키 없음) — reasons는 이 칸의 기계 검수 표시 사유 글자 전부
-      machine_flag_prefix  기계 검수 표시 사유의 머리 — 화면은 이것으로 표시 종류를 가린다 (규칙을 바꾼 뒤 남은 사유 포함)"""
+      machine_flag_prefix  기계 검수 표시 사유의 머리 — 화면은 이것으로 표시 종류를 가린다 (규칙을 바꾼 뒤 남은 사유 포함)
+      kinds  문건 종류 (스키마에 kinds가 있을 때만): 종류 칸·종류(이름·설명·목록 제목과 열)·순서·예외 사유·면수 칸"""
     s = schema_fields.SCHEMA
-    return {"name": s["name"], "search_columns": list(s["search"]["columns"]),
+    # 문건 종류 (https://github.com/reddol18/docflow/issues/90): 종류 이름·설명·목록 제목과 열, 순서·예외 사유·면수 칸.
+    # 규칙 정규식은 싣지 않는다. kinds 없는 스키마는 키 자체가 없다 (응답 모양이 지금과 같다)
+    k = s.get("kinds")
+    extra = {"kinds": {
+        "field": kinds.kind_field(s)["name"], "confidence_min": k["confidence_min"],
+        **{key: k.get(key) for key in ("order_field", "exclude_field", "pages_field")},
+        "items": [{"name": it["name"], "description": it["description"],
+                   "list": ({"title": KIND_LISTS[it["name"]]["title"],
+                             "columns": [c["name"] for c in KIND_LISTS[it["name"]]["columns"]]}
+                            if it["name"] in KIND_LISTS else None)} for it in k["items"]]}} if k else {}
+    return {"name": s["name"], "search_columns": list(s["search"]["columns"]), **extra,
             "machine_flag_prefix": field_rules.PREFIX,  # 기계 검수 표시 사유의 머리 (서버 상수) — 화면이 표시 종류를 가린다
             "fields": [
         {"name": f["name"], "label": f["label"], "level": f["level"], "method": f["method"],

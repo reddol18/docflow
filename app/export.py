@@ -130,7 +130,8 @@ def _vol_values(t, vol, pages, docs):
     return vals
 
 
-def _row(cols, vals, where, problems):
+def row(cols, vals, where, problems):
+    """양식 행 하나: 열마다 원천 값 → 양식 값, 필수 빈칸·형식 위반은 problems에 (종류별 목록 app/kinds.py도 쓴다)"""
     out = []
     for c in cols:
         raw = c["value"] if c["source"] == "const" else vals.get(c["source"], "")
@@ -155,12 +156,12 @@ def build(t, volumes, unconfirmed=None, schema=None):
     for vol, pages, docs in volumes:
         docs = ordered_docs(pages, docs)
         vvals = _vol_values(t, vol, pages, docs)
-        vrows.append(_row(vs["columns"], vvals, {"sheet": vs["title"], "vol": vol, "doc_id": None}, problems))
+        vrows.append(row(vs["columns"], vvals, {"sheet": vs["title"], "vol": vol, "doc_id": None}, problems))
         broken = field_rules.violations(docs, schema) if schema else [[] for _ in docs]
         for i, d in enumerate(docs, 1):
             vals = {**vvals, "doc.seq": i, "doc.first_page": d["pages"][0], "doc.last_page": d["pages"][-1],
                     "doc.pages": len(d["pages"]), **{f"field.{k}": v for k, v in (d.get("fields") or {}).items()}}
-            drows.append(_row(ds["columns"], vals, {"sheet": ds["title"], "vol": vol, "doc_id": d["doc_id"]}, problems))
+            drows.append(row(ds["columns"], vals, {"sheet": ds["title"], "vol": vol, "doc_id": d["doc_id"]}, problems))
             # 미검토는 사람이 봐야 하는 표시만 센다. 기계 검수 표시는 값을 고치면 풀리는 것이라 rule 문제로만 센다
             # (사람 검토 뒤 다른 문서 수정으로 새로 붙은 중복 표시가 '미검토'로 겹쳐 세지지 않게)
             human = [x for rs in (d.get("flags") or {}).values() for x in rs if not field_rules.is_machine(x)]
@@ -179,11 +180,13 @@ def build(t, volumes, unconfirmed=None, schema=None):
     return sheets, problems
 
 
-def summary(problems, unconfirmed=False, rules=False):
+def summary(problems, unconfirmed=False, rules=False, doc_kinds=False):
     """건수 요약. unconfirmed: 미확정 건수 칸을 더한다 (흐름 설정 count_unconfirmed — 기본 흐름은 지금처럼 없음).
-    rules: 칸 검증 규칙 위반 건수 칸(rule)을 더한다 (스키마에 validate가 있을 때 — 없는 스키마는 지금과 같은 모양)"""
+    rules: 칸 검증 규칙 위반 건수 칸(rule)을 더한다 (스키마에 validate가 있을 때 — 없는 스키마는 지금과 같은 모양).
+    doc_kinds: 종류별 목록 면수와 철 장수가 어긋난 철 수 칸(kind_pages)을 더한다 (스키마에 kinds가 있을 때,
+    https://github.com/reddol18/docflow/issues/90)"""
     kinds = (("required_blank", "format", "not_reviewed") + (("unconfirmed",) if unconfirmed else ())
-             + (("rule",) if rules else ()))
+             + (("rule",) if rules else ()) + (("kind_pages",) if doc_kinds else ()))
     count = {k: sum(p["kind"] == k for p in problems) for k in kinds}
     return {**count, "problems": problems[:PROBLEMS_MAX], "problems_total": len(problems)}
 

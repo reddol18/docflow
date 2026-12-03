@@ -1,0 +1,51 @@
+# 시험용 — 소송기록 스캔식 문건 종류 분류·종류별 목록 (https://github.com/reddol18/docflow/issues/90).
+# 단계와 칸 구조만 본뜨고 이름·설명·정규식·값은 모두 지어낸 것 (실제 기관 양식·표·수치를 옮기지 않았다).
+name: 가상 소송기록 종류별 목록 (시험)
+base: isad_g.yaml
+extract:
+  preamble: 입력은 가상 소송기록 문건 한 건의 첫 쪽을 OCR로 줄 단위로 옮긴 텍스트다.
+  rules: 칸마다 confidence(0~1)를 붙인다. 텍스트에 없는 것을 지어내지 않는다.
+fields:
+  - {name: case_no, label: 사건번호, level: document, method: llm_extract, isad: reference_code, prompt: 사건번호}
+  - {name: doc_name, label: 문건명, level: document, method: llm_extract, isad: title, prompt: 문건명}
+  - {name: filed_on, label: 제출일자, level: document, method: llm_extract, isad: dates, prompt: 제출일자를 YYYY-MM-DD로}
+  - {name: doc_kind, label: 문건 종류, level: document, method: rule, rule: kind, isad: scope_content, prompt: 이 문건의 종류}
+  - {name: exhibit_no, label: 서증번호, level: document, method: llm_extract, isad: reference_code, prompt: 증거 번호 (증거서류일 때만)}
+  - {name: page_count, label: 면수, level: document, method: rule, rule: pages, isad: extent}
+  - {name: list_order, label: 목록 순서, level: document, method: manual, isad: notes}
+  - {name: exception_reason, label: 예외 사유, level: document, method: manual, isad: notes}
+kinds:
+  confidence_min: 0.8
+  order_field: list_order
+  exclude_field: exception_reason
+  pages_field: page_count
+  items:
+    - name: 주장서면
+      description: 소장·준비서면·답변서처럼 당사자가 주장을 적어 낸 서면
+      match: ['준비서면', '답변서', '소 ?장']
+      list:
+        title: 서면목록
+        columns:
+          - {name: 번호, source: list.no, format: int}
+          - {name: 문건명, source: field.doc_name, required: true}
+          - {name: 제출일자, source: field.filed_on, format: date}
+          - {name: 면수, source: doc.page_count, format: int}
+    - name: 첨부서류
+      description: 서면에 붙여 낸 위임장·송달 증명처럼 증거가 아닌 첨부
+      match: ['위임장', '송달 ?증명']
+    - name: 증거서류
+      description: 갑 제1호증처럼 번호를 붙여 낸 증거
+      match: ['[갑을] ?제?[0-9]+호증']
+      list:
+        title: 증거목록
+        columns:
+          - {name: 번호, source: list.no, format: int}
+          - {name: 서증번호, source: field.exhibit_no}
+          - {name: 문건명, source: field.doc_name, required: true}
+          - {name: 제출일자, source: field.filed_on, format: date}
+          - {name: 면수, source: doc.page_count, format: int}
+search:
+  keyword: [doc_name, case_no, exhibit_no]
+  embed: [doc_name, doc_kind, filed_on]
+  year: filed_on
+  columns: [filed_on, case_no, doc_kind, doc_name]

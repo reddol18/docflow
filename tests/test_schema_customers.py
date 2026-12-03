@@ -108,6 +108,9 @@ def _common(r):
     # 기본 흐름도 미확정을 센다 (사용자 결정 2026-11-09): 검사 목록이 없으니 모든 건이 미확정 — 출력은 막지 않는다
     assert r["export_check"]["unconfirmed"] == len(r["docs"])
     assert all(len(rows) == 1 + (len(r["docs"]) if i else 1) for i, rows in enumerate(r["xlsx"].values()))
+    # 문건 종류(kinds) 없는 스키마: /schema에 kinds 키가 없고 종류별 목록 경로는 404 (https://github.com/reddol18/docflow/issues/90)
+    assert "kinds" not in r["schema"] and r["kinds_status"] == 404 and r["kinds_xlsx_status"] == 404
+    assert "kind_pages" not in r["export_check"]
     return names
 
 

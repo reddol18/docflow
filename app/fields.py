@@ -26,7 +26,23 @@ rule 칸도 `prompt:`를 가질 수 있다 — 그 규칙이 LLM 추출값을 �
 표기 규칙(normalize)은 칸 값에 차례로 적용하는 후처리다 (NORMALIZE).
 칸 검증 규칙(validate: 필수·길이·정규식·코드표·철 안 중복)은 app/field_rules.py — 읽을 때 검사·컴파일한다
 (https://github.com/reddol18/docflow/issues/87).
+
+문건 종류(kinds, https://github.com/reddol18/docflow/issues/90): 스키마 맨 위 `kinds:`에 종류 목록(이름·설명·규칙 정규식·
+목록 칸)을 적고, 건 단위 칸 하나를 `method: rule, rule: kind`로 둔다. 그 칸 값이 건의 종류다 (규칙이 먼저, 칸에 prompt가 있으면
+LLM 추출값을 재료로 — app/kinds.py classify). 종류 칸에는 '필수 + 종류 이름 코드표' 검증 규칙이 저절로 붙고, 순서 칸(order_field)
+에는 정수 형식 규칙이 붙는다 (적어 둔 validate가 없을 때). kinds가 없는 스키마는 지금과 같다.
+  kinds:
+    confidence_min: 0.8          종류 확신도가 이보다 낮으면 검토 표시 '종류 확인' (기본 0.8)
+    order_field: list_order      목록 순서를 사람이 정하는 칸 (manual 건 단위 칸, 정수 — 없으면 쪽 순서)
+    exclude_field: exception_reason  예외 사유 칸 (manual 건 단위 칸) — 사유가 적힌 건은 목록에서 빠진다
+    pages_field: page_count      면수 칸 (건 단위 칸, 정수 — 없으면 건의 쪽 수)
+    items:
+      - name: 증거서류            종류 이름 (종류 칸에 들어가는 값)
+        description: …            설명 (화면·LLM 지시문에)
+        match: ['[갑을] ?제?[0-9]+호증']   규칙: 첫 쪽 OCR 줄에서 찾을 정규식 (field_rules.compile_pattern으로 거름)
+        list: {title: 증거목록, columns: [...]}  목록 칸 — 납품 양식 시트와 같은 꼴 (app/kinds.py load_lists가 검사)
 """
+import dataclasses
 import functools
 import json
 import math
@@ -54,7 +70,15 @@ RESERVED = {"doc_id", "vol", "pages", "flags", "reviewed", "edited", "rrf", "vec
             "score", "year"}
 FIELD_KEYS = {"name", "label", "level", "method", "area", "isad", "prompt", "vocab", "value", "rule", "normalize",
               "derive_from", "flag_key", "note", "validate", "crop"}
-TOP_KEYS = {"name", "base", "fields", "extract", "search", "note"}
+TOP_KEYS = {"name", "base", "fields", "extract", "search", "note", "kinds"}
+KIND_RULE = "kind"  # 문건 종류 칸의 rule 이름 (https://github.com/reddol18/docflow/issues/90)
+KINDS_KEYS = {"items", "confidence_min", "order_field", "exclude_field", "pages_field"}
+KIND_KEYS = {"name", "description", "match", "list"}
+KINDS_MAX = 50  # 종류 수 상한
+KIND_MATCH_MAX = 20  # 종류 하나의 규칙 정규식 수 상한
+KIND_NAME_MAX = 50
+KIND_DESC_MAX = 200
+ORDER_PATTERN = "[0-9]{1,4}"  # 순서 칸에 저절로 붙는 형식 규칙
 
 
 class SchemaError(ValueError):
@@ -230,7 +254,80 @@ def parse(s, base=None, root=None):
         raise SchemaError(f"search.year: 없는 칸 {se['year']!r}")
     se.setdefault("year", None)
     s["search"] = se
+    if "kinds" in s or any(f.get("rule") == KIND_RULE for f in fl):
+        _kinds(s, by)
     return s
+
+
+def _kinds(s, by):
+    """문건 종류(kinds) 읽기·검사 (https://github.com/reddol18/docflow/issues/90). 종류 칸에 '필수 + 종류 이름 코드표',
+    순서 칸에 정수 형식 규칙을 붙인다 (기계 검수 — 검토 표시·출력 전 검증이 같은 규칙). 다시 읽어도 같은 결과"""
+    k = s.get("kinds")
+    kfs = [f for f in s["fields"] if f.get("rule") == KIND_RULE]
+    if not isinstance(k, dict):
+        raise SchemaError("kinds 없음 — rule: kind 칸에는 스키마 kinds(종류 목록)가 있어야 함")
+    if len(kfs) != 1 or kfs[0]["method"] != "rule" or kfs[0]["level"] != "document":
+        raise SchemaError("kinds에는 rule: kind인 건 단위 rule 칸이 꼭 하나 있어야 함")
+    extra = set(k) - KINDS_KEYS
+    if extra:
+        raise SchemaError(f"kinds: 모르는 키 {sorted(extra)}")
+    items = k.get("items")
+    if not isinstance(items, list) or not items or len(items) > KINDS_MAX:
+        raise SchemaError(f"kinds.items: 종류 목록 1~{KINDS_MAX}개")
+    names = []
+    for i, it in enumerate(items):
+        where = f"kinds.items[{i}]"
+        if not isinstance(it, dict):
+            raise SchemaError(f"{where}: 항목이 아님")
+        extra = set(it) - KIND_KEYS
+        if extra:
+            raise SchemaError(f"{where}: 모르는 키 {sorted(extra)}")
+        for key in ("name", "description"):
+            _str(it, key, where)
+        it["name"] = it["name"].strip()
+        if len(it["name"]) > KIND_NAME_MAX or CONTROL_CHARS.search(it["name"]):
+            raise SchemaError(f"{where}: name은 {KIND_NAME_MAX}자까지, 제어 문자 없이")
+        if len(it["description"]) > KIND_DESC_MAX:  # 추출 지시문에 들어간다 — 문서마다 입력 토큰
+            raise SchemaError(f"{where}: description은 {KIND_DESC_MAX}자까지")
+        names.append(it["name"])
+        m = it.setdefault("match", [])
+        if not isinstance(m, list) or len(m) > KIND_MATCH_MAX:
+            raise SchemaError(f"{where}: match는 정규식 목록 ({KIND_MATCH_MAX}개까지)")
+        try:
+            it["match"] = [p if isinstance(p, re.Pattern) else field_rules.compile_pattern(p) for p in m]
+        except field_rules.RuleError as e:
+            raise SchemaError(f"{where}: match {str(e).replace('validate.pattern', '정규식')}") from None
+        if "list" in it and not isinstance(it["list"], dict):
+            raise SchemaError(f"{where}: list는 시트 양식 (title·columns)")
+    if len(set(names)) != len(names):
+        raise SchemaError(f"kinds.items: 종류 이름 중복 {sorted({n for n in names if names.count(n) > 1})}")
+    cm = k.setdefault("confidence_min", 0.8)
+    if isinstance(cm, bool) or not isinstance(cm, (int, float)) or not 0 <= cm <= 1:
+        raise SchemaError("kinds.confidence_min은 0~1 숫자")
+    kf = kfs[0]
+    used = {kf["name"]}
+    for key, manual in (("order_field", True), ("exclude_field", True), ("pages_field", False)):
+        n = k.get(key)
+        if n is None:
+            continue
+        f = by.get(n) if isinstance(n, str) else None
+        if f is None or not is_shown(f) or (manual and f["method"] != "manual") or n in used:
+            raise SchemaError(f"kinds.{key}: {'사람 입력(manual) ' if manual else ''}건 단위 칸 이름이어야 함 "
+                              f"(종류 칸·다른 kinds 칸과 달라야 함, 받은 값 {n!r})")
+        used.add(n)
+    # 종류 칸: 필수 + 종류 이름만 (적어 둔 다른 규칙 — 길이 등 — 은 함께 둔다. 코드표를 따로 주면 종류 이름과 겹쳐 거부)
+    r = kf.get("validate") or field_rules.Rules()
+    if r.codes is not None and r.codes != frozenset(names):
+        raise SchemaError(f"칸 {kf['name']}: 종류 칸의 코드표는 kinds.items 이름이 정한다 (validate.code_table을 쓰지 않는다)")
+    kf["validate"] = dataclasses.replace(r, required=True, codes=frozenset(names))
+    if any(field_rules.check_value(kf["validate"], n, skip=("code_table",)) for n in names):
+        raise SchemaError(f"칸 {kf['name']}: 종류 이름이 그 칸의 길이·정규식 규칙과 안 맞음")
+    of = by.get(k.get("order_field"))
+    if of is not None and "validate" not in of:
+        of["validate"] = field_rules.Rules(pattern=field_rules.compile_pattern(ORDER_PATTERN))
+
+
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _read(path):
@@ -322,6 +419,9 @@ def extract_prompt(s):
     lines = []
     for f in items:
         extra = f" (다음 중 하나: {', '.join(f['vocab'])})" if f["method"] == "vocab" else ""
+        if f.get("rule") == KIND_RULE:  # 문건 종류 — 종류 이름과 설명 (https://github.com/reddol18/docflow/issues/90)
+            extra = (" (다음 중 하나, 이름만 적는다: "
+                     + "; ".join(f"{it['name']} = {it['description'].strip()}" for it in s["kinds"]["items"]) + ")")
         lines.append(f"- {f['name']}: {f['prompt']}{extra}")
     first, *rest = (f["name"] for f in items)
     example = "{" + ", ".join([f'"{first}": {{"value": "...", "confidence": 0.0}}', *(f'"{n}": {{...}}' for n in rest)]) + "}"

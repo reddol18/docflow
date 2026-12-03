@@ -21,6 +21,7 @@ import { Card, ErrorNote, FlagChips, StageBadge, VolumeTabs } from "@/components
 const MASK = process.env.NEXT_PUBLIC_MASK_IMAGES === "1";
 
 const conf = (n: number | undefined) => (n == null ? "" : n.toFixed(2));
+const KIND_SOURCE = { rule: "규칙", llm: "LLM", none: "제안 없음" } as const; // 종류 제안 출처 (app/kinds.py classify)
 
 type Zoom = { src: string; alt: string };
 
@@ -343,13 +344,43 @@ export default function DocumentsPage({ params }: { params: Promise<{ vol: strin
                         <span className="w-16 font-medium">{f.label}</span>
                         <FlagChips flags={flags} machinePrefix={machinePrefix} />
                       </div>
-                      <input
-                        value={value(cur, k)}
-                        onChange={(e) => setValue(cur, k, e.target.value)}
-                        disabled={!editor || !f.editable || !canEdit}
-                        className={`w-full rounded-md border px-3 py-1.5 text-sm ${dirty ? "border-blue-500 bg-blue-50" : flags?.length ? "border-rose-300" : "border-slate-300"}`}
-                      />
+                      {f.rule === "kind" && schema?.kinds ? (
+                        // 문건 종류: 스키마의 종류 중에서 고른다 (https://github.com/reddol18/docflow/issues/90). 지금 값이 목록에
+                        // 없으면(예전 값) 그 값도 보이게 둔다 — 서버 기계 검수가 '코드표에 없는 값'으로 표시한다
+                        <select
+                          value={value(cur, k)}
+                          onChange={(e) => setValue(cur, k, e.target.value)}
+                          disabled={!editor || !f.editable || !canEdit}
+                          className={`w-full rounded-md border px-3 py-1.5 text-sm ${dirty ? "border-blue-500 bg-blue-50" : flags?.length ? "border-rose-300" : "border-slate-300"}`}
+                        >
+                          <option value="">(종류 고르기)</option>
+                          {value(cur, k) && !schema.kinds.items.some((it) => it.name === value(cur, k)) && (
+                            <option value={value(cur, k)}>{value(cur, k)}</option>
+                          )}
+                          {schema.kinds.items.map((it) => (
+                            <option key={it.name} value={it.name} title={it.description}>
+                              {it.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          value={value(cur, k)}
+                          onChange={(e) => setValue(cur, k, e.target.value)}
+                          disabled={!editor || !f.editable || !canEdit}
+                          className={`w-full rounded-md border px-3 py-1.5 text-sm ${dirty ? "border-blue-500 bg-blue-50" : flags?.length ? "border-rose-300" : "border-slate-300"}`}
+                        />
+                      )}
                       <div className="mt-1 space-y-1 text-xs text-slate-500">
+                        {f.rule === "kind" && cur.info.kind && (
+                          <div>
+                            자동 제안: <span className="font-mono">{cur.info.kind.value || "–"}</span> (
+                            {KIND_SOURCE[cur.info.kind.source]}, 확신도 {conf(cur.info.kind.confidence)})
+                            {cur.info.kind.matched.length > 1 && (
+                              <span className="ml-1 text-amber-700">· 규칙이 여러 종류에 맞음: {cur.info.kind.matched.join(", ")}</span>
+                            )}
+                          </div>
+                        )}
                         {f.crop && (
                           <LineCrop
                             key={`${cur.doc_id}_${f.crop}_${s?.stage ?? ""}`}
