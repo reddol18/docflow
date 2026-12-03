@@ -16,7 +16,7 @@
 
 실행 (Augraphy 환경, eval/synth/requirements.txt):
   uv run --no-project --with-requirements eval/synth/requirements.txt python -I eval/synth/bundle.py out_dir --seed 1 --docs 5 --level mix
-  양식: --form gimhae(기본)·agency1990·draft2000·mix (render.FORMS)
+  양식: --form gimhae(기본)·agency1990·draft2000·table1990·mix (render.FORMS, mix는 forms.MIX_FORMS 중에서)
 """
 import argparse
 import csv
@@ -66,8 +66,8 @@ def hard_note(hard):
 
 def pick_form(seed, form="gimhae"):
     """철 양식. mix면 시드로 고른다 (철 하나 = 기관 하나라 양식도 하나). 양식 난수는 따로 — gimhae 철의 난수 순서를 바꾸지 않는다"""
-    if form == "mix":
-        return random.Random(f"{seed}-form").choice(render.FORMS)
+    if form == "mix":  # forms.MIX_FORMS — 양식을 더해도 예전 mix 철은 같은 양식 (#168)
+        return random.Random(f"{seed}-form").choice(forms.MIX_FORMS)
     if form not in render.FORMS:
         raise ValueError(f"모르는 양식 {form!r} (가능: {FORM_CHOICES})")
     return form

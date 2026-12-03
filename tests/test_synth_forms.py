@@ -19,7 +19,7 @@ import render  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not Path(render.Fonts().print).is_file(), reason="바탕 글꼴(Windows)이 없음")
 NOFONTS = render.Fonts(hand=[])
-NEW = ("agency1990", "draft2000")
+NEW = ("agency1990", "draft2000", "table1990")
 
 
 def page(form, seed, **kw):
@@ -94,6 +94,8 @@ def test_names_are_invented_and_no_real_data_paths():
             if form == "agency1990":
                 prov, unit = c.org.split(" ")
                 assert prov in render.PROVINCE and unit in {u for u, *_ in render.UNIT}
+            elif form == "table1990":
+                assert c.org == c.city and c.dept in render.DEPT
             else:
                 assert c.org in render.CITY and c.dept[1] in render.DEPT2000
     for f in list(SYNTH.glob("*.py")) + [ROOT / "app" / "field_schemas" / n for n in render.SCHEMA_FILE.values()]:
@@ -144,7 +146,9 @@ def test_bundle_form_choice_and_gimhae_unchanged():
         assert bundle.plan(seed, 3) == bundle.plan(seed, 3, "gimhae")
     assert bundle.pick_form(5) == "gimhae"
     got = {bundle.pick_form(s, "mix") for s in range(40)}
-    assert got == set(render.FORMS)
+    assert got == set(bundle.forms.MIX_FORMS) == set(render.FORMS) - {"table1990"}  # 예전 mix 철은 같은 양식 (#168)
+    old_mix = random.Random("123-form").choice(("gimhae", "agency1990", "draft2000"))
+    assert bundle.pick_form(123, "mix") == old_mix
     assert bundle.pick_form(9, "mix") == bundle.pick_form(9, "mix")
     with pytest.raises(ValueError):
         bundle.pick_form(1, "telegram")  # 외교 전보 꼴은 #14 범위
@@ -246,6 +250,22 @@ def test_agency_header_order_matches_preamble():
     assert y["수신"] < y["경유"] and abs(y["경유"] - y["참조"]) < 10 and y["참조"] < y["제목"]
     pre = yaml.safe_load((ROOT / "app" / "field_schemas" / "synth_agency1990.yaml").read_text(encoding="utf-8"))["extract"]["preamble"]
     assert "다음 줄에 수신, 그 아래 한 줄에 경유와 참조" in pre
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_table1990_approval_roles_on_recipient_line(seed):
+    """table1990 (https://github.com/reddol18/docflow/issues/168 조건 1): 결재란 직위(담당·과장 등)가 수신 값과 같은 높이에,
+    수신 값 오른쪽에 있다 — OCR이 한 줄로 읽으면 섞이는 꼴. 칸 정의는 운영(gimhae.yaml), 문서번호는 김해 꼴"""
+    c, p = page("table1990", seed)
+    rec = [a["box"] for a in p.ann if a.get("field") == "recipient"]
+    roles = {x for rs in render.APPROVAL_ROLES for x in rs}
+    got = [a["box"] for a in p.ann if a["text"] in roles]
+    assert len(got) == 4
+    ry = (min(b[1] for b in rec) + max(b[3] for b in rec)) / 2
+    assert all(abs((b[1] + b[3]) / 2 - ry) < 30 for b in got)
+    assert min(b[0] for b in got) > max(b[2] for b in rec)
+    assert render.SCHEMA_FILE["table1990"] == "gimhae.yaml"
+    assert re.fullmatch(r"[가-힣]{2} \d{5}-\d{3,4}", c.docno)
 
 
 def test_draft_title_no_double_notice():

@@ -267,7 +267,8 @@ def test_mix_work_gate_score_end_to_end(tw, tmp_path, monkeypatch):
         # eval/score.py 단독 실행: 결과 파일 옆 synth_manifest.json에서 철 양식을 읽는다
         assert score.manifest_forms([work / "platform" / "SYNTH0003D-2004-0001.json"]) == {
             "SYNTH0001-1995-0001": "gimhae", "SYNTH0002A-1995-0001": "agency1990", "SYNTH0003D-2004-0001": "draft2000"}
-        assert score.HAND_FORMS == {"serial": {"gimhae", "agency1990"}, "date": {"gimhae", "agency1990"}}
+        hand = {"gimhae", "agency1990", "table1990"}  # table1990은 운영 칸 정의(gimhae.yaml) 그대로 (#168)
+        assert score.HAND_FORMS == {"serial": hand, "date": hand}
     finally:
         gate.common.load_gt.cache_clear()
         sys.path[:] = before
