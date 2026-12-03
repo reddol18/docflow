@@ -40,6 +40,9 @@ ENDPOINT_ENV = "TRACE_OTLP_ENDPOINT"
 EXPORT_TIMEOUT = 3.0  # 초 — 내보내기 스레드만 기다린다 (호출 경로는 기다리지 않음)
 
 # 내보낼 속성 허용 목록 (나머지는 모두 버린다)
+# 오류가 아닌 멈춤: 예산 한도(llm.BudgetExceeded, https://github.com/reddol18/docflow/issues/7)는 events에 'budget' 멈춤으로
+# 남으므로 span 상태도 ERROR로 두지 않는다 (예외 종류 이벤트만). 취소(app/cancel.Cancelled)는 BaseException이라 여기 오지 않음
+NOT_ERRORS = frozenset({"BudgetExceeded"})
 KEEP = frozenset({
     "openinference.span.kind", "llm.system", "llm.provider", "llm.model_name", "embedding.model_name",
     "llm.prompt_template.version", "llm.finish_reason",
@@ -164,7 +167,8 @@ def span(name, vol=None, doc_id=None):
                 yield
             except Exception as e:
                 sp.add_event("exception", {"exception.type": type(e).__name__})
-                sp.set_status(Status(StatusCode.ERROR))
+                if type(e).__name__ not in NOT_ERRORS:
+                    sp.set_status(Status(StatusCode.ERROR))
                 raise
     finally:
         _scope.reset(token)
@@ -309,7 +313,8 @@ class ScrubExporter:
         try:
             r = self.inner.export([scrub(s, self.cost) for s in spans])
         except Exception as e:  # noqa: BLE001 — 추적 실패가 앱을 멈추지 않게
-            print(f"[trace] 내보내기 오류 {type(e).__name__}", file=sys.stderr, flush=True)
+            if not self.failing:  # 실패가 이어지면 한 번만
+                print(f"[trace] 내보내기 오류 {type(e).__name__}", file=sys.stderr, flush=True)
             r = SpanExportResult.FAILURE
         ok = r == SpanExportResult.SUCCESS
         if not ok and not self.failing:

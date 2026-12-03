@@ -8,7 +8,8 @@
 #   3) ConfigMap phoenix/docflow-ca: docs의 내부 CA 인증서(공개 값)를 복사 — Postgres TLS verify-full용
 #   4) docs Postgres 안(파드 안 소켓, trust)에서 사용자 phoenix(로그인만, 관리 권한 없음)·DB phoenix(소유자 phoenix)를 만들고
 #      비밀번호를 Secret 값으로 맞춘다. phoenix·docflow 두 DB의 PUBLIC CONNECT·TEMPORARY를 거둔다 (phoenix 사용자는 docflow DB에 못 붙음).
-#      비밀번호는 psql 표준 입력으로만 넘긴다 (명령줄·환경 변수에 없음)
+#      비밀번호는 psql 표준 입력으로만 넘긴다 (명령줄·환경 변수에 없음). 그 문장이 실패해도 서버 로그에 문장이 남지 않게
+#      log_min_error_statement를 잠깐 올린다 (docflow는 이미지가 만든 관리 사용자라 바꿀 수 있다)
 # 필요한 것: docs/postgres가 떠 있음, docs/docflow-ca가 있음.
 set -eu
 K=${KUBECTL:-kubectl}
@@ -38,7 +39,9 @@ case "$pw" in "" | *[!A-Za-z0-9]*) echo "phoenix-pg password는 [A-Za-z0-9]+ 이
 { printf "\\\\set pw '%s'\n" "$pw"
   cat <<'SQL'
 SELECT 'CREATE ROLE phoenix LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'phoenix') \gexec
+SET log_min_error_statement = panic;
 ALTER ROLE phoenix WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD :'pw';
+RESET log_min_error_statement;
 SELECT 'CREATE DATABASE phoenix OWNER phoenix' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'phoenix') \gexec
 REVOKE CONNECT, TEMPORARY ON DATABASE phoenix FROM PUBLIC;
 REVOKE CONNECT, TEMPORARY ON DATABASE docflow FROM PUBLIC;

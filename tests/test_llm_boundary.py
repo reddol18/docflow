@@ -620,6 +620,7 @@ def test_fictional_name_not_in_traces(tmp_path, monkeypatch, traces):
     assert _run(monkeypatch, rec, "auto") == "ok"
     assert len(seen) == 3
     with tracing.span("ask"):
+        llm.embed(None, [f"질의 {NAME}"], scope="query")  # 검색 질의 임베딩 (문서 id 없음)
         text, _ = llm.answer("가상 질문", [{**d, "body": f"수신 {NAME}"} for d in rec.saved])
     assert NAME in text  # 답 글에는 있다 — 추적이 아님
     import openai
@@ -654,6 +655,8 @@ def test_fictional_name_not_in_traces(tmp_path, monkeypatch, traces):
         if meta["kind"] == "answer":
             assert meta["doc_ids"][0].startswith("v1/") and a["llm.prompt_template.version"] == \
                 tracing.prompt_version(llm.ANSWER_PROMPT, llm.ANSWER_REMINDER)
+        elif meta["kind"] == "embed" and meta["scope"] == "query":
+            assert "doc_ids" not in meta  # 질의 임베딩: 입력은 질문이라 문서 id 없음
         elif meta["kind"] == "embed":
             assert meta["doc_ids"] == ["v1-0001", "v1-0002", "v1-0003"]
         else:  # 추출·손글씨 칸: 그 문서

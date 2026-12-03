@@ -100,7 +100,7 @@ OCR 텍스트·색인 값에 심어진 문장이 추출과 검색 답변을 조�
 | `audit`·`usage` | 없음 | — |
 | `documents`·`edits`·LangGraph 체크포인트·`ask_request` | 있음 | 로그가 아니라 저장소 — 위 납품 후 삭제 범위·`/ask` 결과는 한 번 돌려준 뒤 지움 |
 | uvicorn 접근 로그 | 없음 — 질의 문자열을 뗀다 | 앱이 불러올 때 `uvicorn.access` 로거에 필터(`errors.AccessLogNoQuery`)를 건다: 모든 요청에서 `?` 뒤를 `?…`로. 접근 로그 자체(클라이언트·메서드·경로·상태)는 남는다. 질의는 여전히 URL에 있어 브라우저 기록·앞단 프록시 로그에는 남을 수 있다 (ASVS V8.3.1 판정은 그대로) |
-| 추적 (https://github.com/reddol18/docflow/issues/23 Phoenix, `app/tracing.py`) | 없음 | `TRACE_OTLP_ENDPOINT`가 있을 때만 켠다(고객 환경 안 주소만). LLM span에는 여섯 항목(모델·지시문 버전·토큰·비용·지연·입력 문서 id)과 호출 종류, 노드 span에는 이름·철·문서 id·지연·예외 종류만. 두 겹: OpenInference 계측 설정이 입력·출력·메시지·이미지·임베딩 글자를 숨기고, 내보내기 직전 허용 목록이 다시 거른다(허용 속성만, metadata는 허용 키만, 예외는 종류만 — 메시지·스택·상태 설명은 버림). 허용 목록 없이 계측 설정만이면 예외 메시지(SDK 오류 응답·노드 예외)로 원문이 샌다(시험으로 확인) |
+| 추적 (https://github.com/reddol18/docflow/issues/23 Phoenix, `app/tracing.py`) | 없음 | `TRACE_OTLP_ENDPOINT`가 있을 때만 켠다(고객 환경 안 주소만). LLM span에는 여섯 항목(모델·지시문 버전·토큰·비용·지연·입력 문서 id)과 호출 종류, 노드 span에는 이름·철·문서 id·지연·예외 종류만 (철·문서 id는 그대로 실린다 — events·URL과 같은 식별자). 두 겹: OpenInference 계측 설정이 입력·출력·메시지·이미지·임베딩 글자를 숨기고, 내보내기 직전 허용 목록이 다시 거른다(허용 속성만, metadata는 허용 키만, 예외는 종류만 — 메시지·스택·상태 설명은 버림). 허용 목록 없이 계측 설정만이면 예외 메시지(SDK 오류 응답·노드 예외)로 원문이 샌다(시험으로 확인) |
 
 **운영 추적 (Phoenix, https://github.com/reddol18/docflow/issues/23)** — 서버는 `k8s/phoenix.yaml`(phoenix 네임스페이스, 저장소는 같은 Postgres의 따로 둔 DB `phoenix`). 올리기: `.\scripts\phoenix.ps1`(맥 — 디스크 확인 → `scripts/offline/phoenix_db.sh`가 사용자·DB·Secret·CA 준비 → apply). 화면: 맥에서 `kubectl port-forward -n phoenix svc/phoenix 6006:6006` → 이 PC에서 `ssh -L 6006:127.0.0.1:6006` → http://localhost:6006. 바깥 송신 없음(NetworkPolicy로 Postgres만 + 원격 측정·외부 자원·가격 받기 설정 끔). 폐쇄망 묶음에 이미지가 들어간다. 설계·확인한 것: `docs/design.md` '운영 추적 (Phoenix)'.
 

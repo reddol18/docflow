@@ -167,9 +167,12 @@ for d in llm/ollama docs/postgres docs/qdrant docs/redis docs/docflow docs/docfl
 done
 # 운영 추적 Phoenix (https://github.com/reddol18/docflow/issues/23): 저장소(Postgres 사용자·DB phoenix, Secret, CA)를 Postgres가 뜬 뒤에
 # 만들고 다시 띄운다 — 그 전에는 Secret이 없어 기다리고 있다. docflow는 Phoenix 없이도 돈다 (추적만 빠짐)
-KUBECTL="$K" sh "$B/scripts/phoenix_db.sh"
-$K -n phoenix rollout restart deploy/phoenix >/dev/null
-$K -n phoenix rollout status deploy/phoenix --timeout=600s
+# 실패해도 설치는 이어 간다 (첫 관리자·이미지 받기 확인이 빠지지 않게) — 끝에 한 번 더 알린다
+PHOENIX_OK=1
+{ KUBECTL="$K" sh "$B/scripts/phoenix_db.sh" \
+  && $K -n phoenix rollout restart deploy/phoenix >/dev/null \
+  && $K -n phoenix rollout status deploy/phoenix --timeout=600s; } \
+  || { PHOENIX_OK=0; say "!! Phoenix 준비 실패 — docflow는 그대로, 추적만 빠짐 ($K -n phoenix logs deploy/phoenix)"; }
 
 say "8/9 첫 관리자 ($ADMIN_USER)"
 PW=/root/docflow-admin-password
@@ -186,4 +189,8 @@ if $K get events -A 2>/dev/null | grep -iE 'Pulling|ErrImagePull|ImagePullBackOf
   echo "!! 이미지 받기 시도가 있었다 — 묶음에 빠진 이미지" >&2; exit 1
 fi
 say "끝. 접속(root로 — kubeconfig 0600): sudo k3s kubectl -n docs port-forward svc/docflow 8000:8000 (API) / svc/web 8443:8443 (화면)"
-say "    추적 화면(Phoenix): sudo k3s kubectl -n phoenix port-forward svc/phoenix 6006:6006 → http://127.0.0.1:6006"
+if [ "$PHOENIX_OK" = 1 ]; then
+  say "    추적 화면(Phoenix): sudo k3s kubectl -n phoenix port-forward svc/phoenix 6006:6006 → http://127.0.0.1:6006"
+else
+  say "!! Phoenix는 준비되지 않음 (위 7/9 메시지) — 고친 뒤: KUBECTL='k3s kubectl' sh $B/scripts/phoenix_db.sh; k3s kubectl -n phoenix rollout restart deploy/phoenix"
+fi

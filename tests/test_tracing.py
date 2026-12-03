@@ -75,6 +75,27 @@ def test_phoenix_down_app_keeps_working(monkeypatch, capsys):
     assert err.count("Phoenix로 내보내기 실패") == 1
 
 
+def test_budget_stop_is_not_error_and_export_error_logged_once(capsys):
+    """예산 한도 멈춤은 span 상태 ERROR가 아니다(종류 이벤트만). 내보내기 예외가 이어져도 서버 로그는 한 줄"""
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from opentelemetry.trace import StatusCode
+    exp = InMemorySpanExporter()
+    tracing.setup("t", env={}, exporter=exp, batch=False)
+    with pytest.raises(llm.BudgetExceeded), tracing.span("extract", "v1", "v1-0001"):
+        raise llm.BudgetExceeded("가상 한도")
+    (s,) = exp.get_finished_spans()
+    assert s.status.status_code != StatusCode.ERROR and [e.attributes["exception.type"] for e in s.events] == ["BudgetExceeded"]
+    tracing.shutdown()
+
+    class Boom:
+        def export(self, spans):
+            raise OSError("가상")
+    se = tracing.ScrubExporter(Boom())
+    for _ in range(3):
+        se.export([s])
+    assert capsys.readouterr().err.count("[trace] 내보내기 오류 OSError") == 1
+
+
 # ---------- 허용 목록 ----------
 
 def test_scrub_keeps_only_allowed():
@@ -198,3 +219,4 @@ def test_phoenix_in_offline_bundle():
     assert "k8s/offline/llm.yaml k8s/phoenix.yaml \\" in bb  # --refresh: 이미지 다이제스트가 든 매니페스트가 바뀌면 거절
     inst = (ROOT / "scripts/offline/install.sh").read_text(encoding="utf-8")
     assert 'sh "$B/scripts/phoenix_db.sh"' in inst and "-n phoenix rollout status deploy/phoenix" in inst
+    assert "|| { PHOENIX_OK=0;" in inst  # Phoenix 실패가 설치(첫 관리자)를 멈추지 않는다
