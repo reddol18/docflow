@@ -14,7 +14,8 @@ extract:
 # 검색 답변 채점 (https://github.com/reddol18/docflow/issues/22 조건 3) — eval/promptfoo/answer_gate.py가 읽는다.
 # 후보 = 답변 파일(eval/answer/gen_answers.py, 모델 × 답변 지시문 판) + 그 심판 결과(eval/answer/judge.py, ko-2) + 기준과의 쌍별 결과
 # (eval/answer/pairwise.py). 지표는 #21에서 사람과 일치도를 확인한 것만: 근거 충실도·질문 적합도·'모른다'(문맥 정밀도·재현율은
-# 검색만 보므로 표에만 — 같은 검색 결과(--reuse-retrieval)면 후보끼리 같다). 인용 정확도는 뺌(https://github.com/reddol18/docflow/issues/157).
+# 검색만 보므로 표에만 — 같은 검색 결과(--reuse-retrieval)면 후보끼리 같다). 인용 정확도는 ko-3 재측정(2026-12-03)으로 일치도 '사용'이
+# 됐지만 아직 게이트 밖(표에만) — 넣을지·기준값은 사용자 결정 (https://github.com/reddol18/docflow/issues/157).
 # 통과율은 이진 판정(P/F) 비율이고 %p로 비교한다. 42건 기준 1건 = 충실도 약 5.6%p(판정 18건)·적합도 3.1%p(32건)·'모른다' 10%p(10건).
 # 정한 날: 2026-11-24 사용자 결정 (https://github.com/reddol18/docflow/issues/22#issuecomment-7121099093) — 제안값 그대로.
 answer:

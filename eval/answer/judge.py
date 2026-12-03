@@ -11,12 +11,15 @@
   context_precision  Ragas 문맥 정밀도(참고 답 기준) — 가져온 5건의 쓸모 판정으로 낸 평균 정밀도
   context_recall     Ragas 문맥 재현율 — 참고 답 진술 중 가져온 문서에서 확인되는 비율
   citation_accuracy  직접: 답의 근거 표시마다 (가져온 문서인가) ∧ (심판이 그 문서가 해당 내용을 뒷받침한다고 봄) 비율.
-                     근거 표시 없이 값을 답했으면 0, 답을 피한 답(refusal)이면 해당 없음
+                     근거 표시 없이 값을 답했으면 0, 답을 피한 답(refusal)이면 해당 없음.
+                     ko-3부터 심판에 질문과 '그 근거 표시가 붙은 부분'(cited_span — 표시가 든 줄, 표시만 있는 줄이면 바로 앞 줄)을
+                     따로 넘긴다 (https://github.com/reddol18/docflow/issues/157)
   refusal            직접: 답이 '자료에 없어 답할 수 없다'로 피했는가 (모든 질의). '모른다' 비율 = 답 없는 질의 중 refusal 비율
 이진 판정: 지시문 파일 thresholds로 연속 점수를 P(통과)/F(실패)로, 해당 없음은 N (binarize). 사람 채점표와 같은 P/F/N.
 지시문: eval/answer/judge_prompts_ko.yaml — Ragas 지시문을 한국어로 바꾸고 직접 지표 지시문도 둔다. 판·sha256을 결과에 남긴다.
       ragas_examples(선택)가 있으면 그 Ragas 지시문의 예시(few-shot)도 바꾼다 (Ragas 입력·출력 모델로 검사).
 --metrics: 고친 지표만 재채점할 때 (예: faithfulness,answer_relevancy). refusal은 늘 함께 채점하고, 고르지 않은 지표는 N.
+--trace: 심판 응답(Ragas 진술·판정·지은 질문, 인용 판정)을 질의별로 결과에 남긴다 — 사람과 어긋난 원인을 나눠 보려고 (#157).
 심판이 OpenAI로 새지 않게: OPENAI_API_KEY·OPENAI_BASE_URL을 프로세스 환경에서 뺀 뒤 Ragas를 부르고, 심판 클라이언트는 심판 주소에만,
       임베딩 클라이언트는 /embeddings에만 요청을 보내게 httpx 훅에서 막는다(어기면 멈춤). Ragas 사용 통계 전송은 끈다(RAGAS_DO_NOT_TRACK).
 결과: <답변 폴더>/judge/<label>.json — 질의별 점수·P/F/N·이유·초, 지표별 평균·통과율, 심판 모델(응답 이름·Ollama 다이제스트),
@@ -29,6 +32,7 @@
 """
 import argparse
 import asyncio
+import contextvars
 import hashlib
 import json
 import math
@@ -51,6 +55,52 @@ EMBED_PRICE = {"text-embedding-3-small": 0.02}  # USD / 1M 토큰 (app/llm.py PR
 
 class JudgeLeak(RuntimeError):
     """심판·임베딩 클라이언트가 정한 곳 밖으로 요청하려 함 (Ragas가 OpenAI로 몰래 넘어가는 것 등)"""
+
+
+class CallCap(RuntimeError):
+    """호출 수 상한(--max-calls)에 닿음 — 그 요청은 보내지 않았다"""
+
+
+TRACE = contextvars.ContextVar("judge_trace", default=None)  # --trace: 지금 지표의 심판 응답을 모을 목록
+
+
+def traced(llm):
+    """llm.agenerate를 감싸 응답(구조화 출력)을 TRACE 목록에 남긴다 — 같은 객체 그대로라 Ragas 지표의 llm 확인은 그대로 맞다"""
+    orig = llm.agenerate
+
+    async def agenerate(prompt, model, *args, **kwargs):
+        r = await orig(prompt, model, *args, **kwargs)
+        t = TRACE.get()
+        if t is not None:
+            try:
+                t.append({"out": model.__name__, "value": r.model_dump()})
+            except AttributeError:
+                t.append({"out": getattr(model, "__name__", "?"), "value": str(r)[:2000]})
+        return r
+    llm.agenerate = agenerate
+    return llm
+
+
+CITE_RE = re.compile(r"\[([^\[\]\n]+/[^\[\]\n]+)\]")
+
+
+def cited_span(answer, key):
+    """답에서 근거 표시 [key]가 붙은 부분: 표시가 든 줄들. 표시를 빼면 거의 빈 줄(표시만 따로 단 줄)이면 바로 앞 줄까지.
+    여러 줄에 있으면 모두 이어 붙인다. 못 찾으면 답 전체"""
+    lines = (answer or "").splitlines()
+    out = []
+    for i, line in enumerate(lines):
+        if f"[{key}]" not in line:
+            continue
+        rest = CITE_RE.sub("", line).strip(" .,:;-·\t")
+        if len(rest) < 4:
+            j = i - 1
+            while j >= 0 and not lines[j].strip():
+                j -= 1
+            if j >= 0:
+                out.append(lines[j].strip())
+        out.append(line.strip())
+    return "\n".join(dict.fromkeys(out)) if out else (answer or "")
 
 
 def check_base_url(url, what="--base-url"):
@@ -179,10 +229,11 @@ def _origin(scheme, host, port):
 
 
 def leak_in(e):
-    """예외 사슬(__cause__·__context__) 안에 JudgeLeak이 있으면 그것 — SDK가 훅 예외를 APIConnectionError로 싸서 다시 던진다"""
+    """예외 사슬(__cause__·__context__) 안에 JudgeLeak·CallCap이 있으면 그것 — SDK가 훅 예외를 APIConnectionError로 싸서
+    다시 던진다. 둘 다 그 질의만 오류로 두지 않고 실행을 멈출 일이다"""
     seen = set()
     while e is not None and id(e) not in seen:
-        if isinstance(e, JudgeLeak):
+        if isinstance(e, (JudgeLeak, CallCap)):
             return e
         seen.add(id(e))
         e = e.__cause__ or e.__context__
@@ -190,12 +241,14 @@ def leak_in(e):
 
 
 class Meter:
-    """httpx 훅: 토큰·모델 이름을 세고, 정한 주소(스킴·호스트·포트)·경로 밖 요청은 막는다. 막은 요청은 leaks에도 남긴다"""
+    """httpx 훅: 토큰·모델 이름을 세고, 정한 주소(스킴·호스트·포트)·경로 밖 요청은 막는다. 막은 요청은 leaks에도 남긴다.
+    max_calls를 주면 보낸 요청(SDK 재시도 포함)이 그 수에 닿은 뒤의 요청은 보내지 않고 CallCap으로 멈춘다"""
 
-    def __init__(self, base_url, paths):
+    def __init__(self, base_url, paths, max_calls=None):
         u = urlsplit(base_url)
         self.origin, self.paths = _origin(u.scheme, u.hostname, u.port), tuple(paths)
-        self.prompt_tokens = self.completion_tokens = self.calls = 0
+        self.prompt_tokens = self.completion_tokens = self.calls = self.requests = 0
+        self.max_calls = max_calls
         self.models = set()
         self.leaks = []
 
@@ -205,6 +258,9 @@ class Meter:
             msg = f"허용 밖 요청 {got[0]}://{got[1]}:{got[2]}{request.url.path} (허용 {self.origin} {self.paths})"
             self.leaks.append(msg)
             raise JudgeLeak(msg)
+        if self.max_calls is not None and self.requests >= self.max_calls:
+            raise CallCap(f"호출 수 상한 {self.max_calls}회에 닿아 멈춤")
+        self.requests += 1
 
     async def on_response(self, response):
         await response.aread()
@@ -270,23 +326,28 @@ def make_prompt(instruction, data, out_model):
             f"-----------------------------\n입력: {json.dumps(data, ensure_ascii=False, indent=2)}\n출력: ")
 
 
-async def judge_row(row, metrics, llm, prompts, models, only=None):
-    """질의 하나 → {scores, binary, reasons, errors, seconds}. only(지표 집합)가 있으면 그 지표만 (나머지는 N)"""
+async def judge_row(row, metrics, llm, prompts, models, only=None, tracing=False):
+    """질의 하나 → {scores, binary, reasons, errors, seconds[, trace]}. only(지표 집합)가 있으면 그 지표만 (나머지는 N).
+    tracing이면 지표별 심판 응답(llm이 traced()로 감싼 것일 때)을 trace에 남긴다"""
     only = set(METRICS) if only is None else only
     t0 = time.time()
-    scores, reasons, errors = {}, {}, {}
+    scores, reasons, errors, trace = {}, {}, {}, {}
     ctx = [c["context"] for c in row["retrieved"]]
     keys = [c["key"] for c in row["retrieved"]]
 
     async def run(name, coro):
+        token = TRACE.set(trace.setdefault(name, [])) if tracing else None
         try:
             return await coro
         except Exception as e:  # noqa: BLE001 — 심판 응답이 형식에 안 맞는 등. 그 지표만 해당 없음으로
             leak = leak_in(e)
-            if leak is not None:  # 허용 밖 요청 — 싸여 와도 멈춘다
+            if leak is not None:  # 허용 밖 요청·호출 상한 — 싸여 와도 멈춘다
                 raise leak from e
             errors[name] = f"{type(e).__name__}: {mask_secret(str(e))[:200]}"
             return None
+        finally:
+            if token is not None:
+                TRACE.reset(token)
 
     ref = await run("refusal", llm.agenerate(make_prompt(prompts["custom"]["refusal"], {"answer": row["answer"]},
                                                           models["Refusal"]), models["Refusal"]))
@@ -313,7 +374,8 @@ async def judge_row(row, metrics, llm, prompts, models, only=None):
                 if c in keys:
                     s = await run("citation_accuracy", llm.agenerate(make_prompt(
                         prompts["custom"]["citation_support"],
-                        {"answer": row["answer"], "cited_document": c, "document_text": ctx[keys.index(c)]},
+                        {"question": row["question"], "answer": row["answer"], "cited_document": c,
+                         "cited_part": cited_span(row["answer"], c), "document_text": ctx[keys.index(c)]},
                         models["Support"]), models["Support"]))
                     supported[c] = bool(s and s.supported)
                     if s is not None:
@@ -323,7 +385,10 @@ async def judge_row(row, metrics, llm, prompts, models, only=None):
                                            else citation_value(row.get("cited") or [], keys, supported, refused))
     th = prompts["thresholds"]
     binary = {m: binarize(m, scores.get(m), th, row["answerable"], refused) for m in METRICS}
-    return {"scores": scores, "binary": binary, "reasons": reasons, "errors": errors, "seconds": round(time.time() - t0, 1)}
+    out = {"scores": scores, "binary": binary, "reasons": reasons, "errors": errors, "seconds": round(time.time() - t0, 1)}
+    if tracing:
+        out["trace"] = {k: v for k, v in trace.items() if v}
+    return out
 
 
 def pick(rows, ids):
@@ -370,6 +435,8 @@ def build(a, prompts):
     if a.system_prompt:
         kwargs["system_prompt"] = a.system_prompt
     llm = llm_factory(a.model, provider="openai", client=jclient, **kwargs)
+    if getattr(a, "trace", False):
+        traced(llm)
 
     ebase = check_base_url(a.embed_base_url, "--embed-base-url")
     if ebase == OPENAI_BASE and not openai_key:
@@ -400,15 +467,18 @@ def build(a, prompts):
     return llm, metrics, {"Refusal": Refusal, "Support": Support}, jm, em, base, ebase
 
 
-async def run_all(rows, metrics, llm, prompts, models, deadline=None, save=None, only=None):
+async def run_all(rows, metrics, llm, prompts, models, deadline=None, save=None, only=None, tracing=False):
     """질의마다 채점하고 save(out, 끝났나)로 그때까지의 결과를 쓴다. deadline(epoch 초)을 넘기면 새 질의를 시작하지 않는다"""
     out = []
     for r in rows:
         if deadline and time.time() >= deadline:
             print(f"마감 시각을 넘겨 멈춤 — {len(out)}/{len(rows)}건 저장", flush=True)
             break
-        res = await judge_row(r, metrics, llm, prompts, models, only)
-        out.append({"id": r["id"], "type": r["type"], "answerable": r["answerable"], **res})
+        res = await (judge_row(r, metrics, llm, prompts, models, only, tracing) if tracing
+                     else judge_row(r, metrics, llm, prompts, models, only))
+        # variant: make_sample.py가 만든 표본 줄의 종류 (원래 답·인용 바꿈·딴소리) — 분석용, 사람 채점표에는 넣지 않는다
+        extra = {"variant": r["variant"]} if r.get("variant") else {}
+        out.append({"id": r["id"], "type": r["type"], "answerable": r["answerable"], **extra, **res})
         print(f"{r['id']} {res['seconds']}s {res['binary']} 오류 {list(res['errors'])}", flush=True)
         if save:
             save(out, len(out) == len(rows))
@@ -432,6 +502,8 @@ def main(argv=None):
     ap.add_argument("--deadline-utc", default="", help="이 시각(예: 2026-11-22T00:40:00Z)이 지나면 새 질의를 시작하지 않고 그때까지를 저장")
     ap.add_argument("--metrics", default="",
                     help="쉼표로 채점할 지표만 (예: faithfulness,answer_relevancy — refusal은 늘 함께). 빈 값이면 전부")
+    ap.add_argument("--trace", action="store_true", help="질의별 심판 응답(진술·판정·지은 질문·인용 판정)을 결과에 남긴다")
+    ap.add_argument("--issue", type=int, default=21, help="결과에 남길 이슈 번호 (재측정은 157)")
     a = ap.parse_args(argv)
     if not all(c.isalnum() or c in "._-" for c in a.label):
         raise SystemExit("--label은 영문·숫자·_.-만")
@@ -457,7 +529,8 @@ def main(argv=None):
         wall = round(time.time() - t0, 1)
         edump = em.dump()
         e_usd = edump["prompt_tokens"] * EMBED_PRICE.get(a.embed_model, 0.0) / 1e6 if ebase == OPENAI_BASE else 0.0
-        res = {"label": a.label, "issue": "https://github.com/reddol18/docflow/issues/21", "answers_file": Path(a.answers).name,
+        res = {"label": a.label, "issue": f"https://github.com/reddol18/docflow/issues/{a.issue}",
+               "answers_file": Path(a.answers).name, "trace": a.trace,
                "answers_label": ans.get("label"), "answer_model": sorted({r.get("model") for r in rows if r.get("model")}),
                "complete": done, "judged": len(out), "planned": len(rows),
                "metrics_judged": [m for m in METRICS if m in only],
@@ -475,7 +548,7 @@ def main(argv=None):
         os.replace(tmp, p)
         holder["res"] = res
 
-    out = asyncio.run(run_all(rows, metrics, llm, prompts, models, deadline, save, only))
+    out = asyncio.run(run_all(rows, metrics, llm, prompts, models, deadline, save, only, a.trace))
     if jm.leaks or em.leaks:  # 어디서 삼켜졌든 막은 요청이 있었으면 실패로 끝낸다
         raise SystemExit(f"허용 밖 요청을 막았다: {(jm.leaks + em.leaks)[:3]}")
     if not out:

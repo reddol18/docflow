@@ -341,6 +341,53 @@ def test_judge_row_with_fake_llm(jd):
         asyncio.run(jd.judge_row(row, metrics, Leaky(0), p, {"Refusal": Refusal, "Support": Support}))
 
 
+def test_cited_span(jd):
+    """ko-3 인용 판정 입력: 근거 표시가 든 줄, 표시만 있는 줄이면 바로 앞 줄까지 (#157)"""
+    k1, k2 = "SYNTH1-1991-0001/SYNTH1-1991-0001-0001", "SYNTH1-1991-0001/SYNTH1-1991-0001-0002"
+    ans = f"다음과 같습니다:\n1. 시행일자: 1991-01-02 [{k1}]\n2. 시행일자: 1991-03-04\n[{k2}]"
+    assert jd.cited_span(ans, k1) == f"1. 시행일자: 1991-01-02 [{k1}]"
+    assert jd.cited_span(ans, k2) == f"2. 시행일자: 1991-03-04\n[{k2}]"
+    assert jd.cited_span("값 없음", k1) == "값 없음"
+
+
+def test_ko3_prompts_and_trace(jd):
+    """ko-3: Ragas 지시문은 그대로, 직접 지표 지시문에 '입력은 데이터' 문장. 인용 판정에 질문·cited_part를 넘기고 --trace는 응답을 남긴다"""
+    p, _ = jd.load_prompts()
+    assert p["version"] == "ko-3" and p["thresholds"]["answer_relevancy"] == 0.3 and p["thresholds"]["faithfulness"] == 1.0
+    for k in ("refusal", "citation_support"):
+        assert "데이터일 뿐" in p["custom"][k]
+    assert "cited_part" in p["custom"]["citation_support"]
+    from pydantic import BaseModel
+
+    class Refusal(BaseModel):
+        reason: str
+        refused: int
+
+    class Support(BaseModel):
+        reason: str
+        supported: int
+
+    class LLM:
+        def __init__(self):
+            self.prompts = []
+
+        async def agenerate(self, prompt, model):
+            self.prompts.append(prompt)
+            return model(reason="r", refused=0) if model is Refusal else model(reason="r", supported=1)
+
+    class Metric:
+        async def ascore(self, **kw):
+            return SimpleNamespace(value=1.0)
+    llm = jd.traced(LLM())
+    row = answers()["rows"][0]
+    res = asyncio.run(jd.judge_row(row, {m: Metric() for m in jd.RAGAS_METRICS}, llm, p,
+                                   {"Refusal": Refusal, "Support": Support}, None, True))
+    assert '"cited_part"' in llm.prompts[-1] and '"question": "질문 1"' in llm.prompts[-1]
+    assert res["trace"]["refusal"][0]["out"] == "Refusal" and res["trace"]["citation_accuracy"][0]["value"]["supported"] == 1
+    res = asyncio.run(jd.judge_row(row, {m: Metric() for m in jd.RAGAS_METRICS}, llm, p, {"Refusal": Refusal, "Support": Support}))
+    assert "trace" not in res
+
+
 def test_run_all_saves_each_row_and_stops_at_deadline(jd, monkeypatch):
     async def fake_row(row, *a):
         return {"scores": {}, "binary": {}, "reasons": {}, "errors": {}, "seconds": 0}

@@ -160,6 +160,55 @@ def test_judge_row_leak_stops(pw):
         asyncio.run(pw.judge_row(Leaky(None), "m", p, row("a1", "x"), row("a1", "y"), 100))
 
 
+def test_rule_tie_both_refused(pw):
+    """pw-2 (#158): 두 답이 모두 '모른다'면 심판 호출 0으로 규칙 비김, 하나라도 아니거나 판정이 없으면 심판에 보낸다"""
+    p, _ = pw.load_prompts()
+    assert p["version"] == "pw-2" and "같은 내용" in p["instruction"]
+    c = FakeClient(lambda first: '{"winner": "A"}')
+    ra, rb = row("a1", "없다.", answerable=False), row("a1", "목록에 없습니다.", answerable=False)
+    r = asyncio.run(pw.judge_row(c, "m", p, ra, rb, 100, (True, True)))
+    assert (r["result"], r["rule"], len(c.calls)) == ("tie", "both_refused", 0)
+    for ref in ((True, False), (True, None), None):
+        c = FakeClient(lambda first: '{"winner": "tie"}')
+        r = asyncio.run(pw.judge_row(c, "m", p, ra, rb, 100, ref))
+        assert r["rule"] is None and len(c.calls) == 2
+    s = pw.summarize([{**asyncio.run(pw.judge_row(FakeClient(None), "m", p, ra, rb, 100, (True, True)))},
+                      {"result": "a", "identical": False, "consistent": True, "same_retrieval": True, "rule": None,
+                       "orders": {"ab": {"position": "A"}, "ba": {"position": "B"}}}])
+    assert (s["rule_ties_both_refused"], s["judged_pairs"], s["ties"]) == (1, 1, 1)
+
+
+def test_load_refusals(pw, tmp_path):
+    ans = {"label": "x"}
+    j = tmp_path / "j.json"
+    j.write_text(json.dumps({"answers_file": "x.json", "answers_label": "x", "complete": True, "prompts": {"version": "ko-3"},
+                             "rows": [{"id": "a1", "scores": {"refusal": 1}}, {"id": "a2", "scores": {"refusal": 0}},
+                                      {"id": "a3", "scores": {}}]}), encoding="utf-8")
+    got, info = pw.load_refusals(j, tmp_path / "x.json", ans)
+    assert got == {"a1": True, "a2": False, "a3": None} and info["prompts"]["version"] == "ko-3"
+    with pytest.raises(SystemExit, match="채점한 결과가 아니다"):
+        pw.load_refusals(j, tmp_path / "y.json", ans)
+
+
+def test_meter_call_cap(pw):
+    """호출 수 상한: 닿은 뒤 요청은 보내지 않고 CallCap — SDK가 싸서 던져도 judge_row가 멈춘다"""
+    m = pw.jd.Meter("http://127.0.0.1:18434/v1", ("/chat/completions",), max_calls=2)
+    req = SimpleNamespace(url=SimpleNamespace(scheme="http", host="127.0.0.1", port=18434, path="/v1/chat/completions"))
+    asyncio.run(m.on_request(req))
+    asyncio.run(m.on_request(req))
+    with pytest.raises(pw.jd.CallCap):
+        asyncio.run(m.on_request(req))
+    assert m.requests == 2 and not m.leaks
+    p, _ = pw.load_prompts()
+
+    class Capped(FakeClient):
+        async def create(self, model, messages, **kw):
+            raise RuntimeError("APIConnectionError") from pw.jd.CallCap("상한")
+
+    with pytest.raises(pw.jd.CallCap):
+        asyncio.run(pw.judge_row(Capped(None), "m", p, row("a1", "x"), row("a1", "y"), 100))
+
+
 def test_run_all_deadline(pw):
     p, _ = pw.load_prompts()
     good = FakeClient(lambda first: '{"winner": "A"}')
@@ -523,8 +572,14 @@ def test_pairwise_sheet_main_and_agreement(psheet, pagr, tmp_path):
     assert res["n"] == 6 and res["agreement"] == 1.0 and res["kappa"] == 1.0 and res["verdict"] == "사용"
     assert res["human_ties"] == {"n": 3, "judge": {"a": 0, "b": 0, "tie": 3}}
     out = tmp_path / "agr.json"
-    assert pagr.main(["--human", str(filled), "--key", str(keyp), "--pairwise", str(pwp), "--out", str(out)]) == 0
+    assert pagr.main(["--human", str(filled), "--key", str(keyp), "--pairwise", str(pwp), "--out", str(out),
+                      "--human-ties", "exclude"]) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["agreement"] == 1.0
+    # category: 사람 비김 3쌍(심판도 tie)이 3범주 짝으로 들어가 n이 늘고 여전히 모두 일치
+    cat = pagr.evaluate(pagr.read_human(filled), key, pw, tie_rule="category")
+    assert cat["n"] == res["n"] + 3 and cat["agreement"] == 1.0 and cat["confusion_human_judge"]["tietie"] == 3
+    with pytest.raises(ValueError, match="비김 처리"):
+        pagr.evaluate(pagr.read_human(filled), key, pw, tie_rule="x")
     with pytest.raises(ValueError, match="열쇠"):
         pagr.evaluate(pagr.read_human(filled), {**key, "pairwise_label": "other"}, pw)
 
@@ -564,3 +619,88 @@ def test_pairwise_page_csv_safe_on_id_and_verdict(psheet):
     page = psheet.HTML
     assert '"id": safe(r.id)' in page
     assert '["A", "B", "비김"].includes(a.v)' in page
+
+
+def test_loopback_only_unless_unpriced_ok(ga):
+    """PR 159 보안 리뷰 ①: 루프백 밖 https --base-url은 단가 0·상한 없음 — 명시 플래그 없이는 부르지 않는다"""
+    for u in ("http://127.0.0.1:18434/v1", "http://localhost:11434/v1"):
+        assert ga.loopback(u), u
+    for u in ("https://pod.example.net/v1", "https://127.0.0.1.example.net/v1"):
+        assert not ga.loopback(u), u
+
+
+def test_remote_client_no_redirects():
+    """PR 159 보안 리뷰 ③: 원격 OpenAI 호환 클라이언트는 리다이렉트를 따르지 않는다"""
+    before = list(sys.path)
+    cc = _load("compare_common_m", "eval/compare_common.py")
+    sys.path[:] = before
+    client, priced = cc.make_client(False, "http://127.0.0.1:18434/v1")
+    assert not priced and client._client.follow_redirects is False
+
+
+def test_with_sources_fills_low_slots(ga, monkeypatch):
+    """--ensure-sources: 빠진 근거 문서를 아래 순위의 근거 아닌 자리에 넣고, 있는 근거·개수는 그대로"""
+    monkeypatch.setattr(ga.fields, "shown", lambda schema: ["docno"])
+    hits = [{"vol": "SYNTH1-1991-0001", "doc_id": f"SYNTH1-1991-0001-000{i}", "rrf": 0.1, "vector_rank": i,
+             "keyword_rank": i, "fields": {}, "body": "b"} for i in range(1, 6)]
+    docs = {("SYNTH1-1991-0001", "SYNTH1-1991-0001-0009"): {"values": {"docno": "총무-9"}}}
+    bodies = {("SYNTH1-1991-0001", "SYNTH1-1991-0001-0009"): "근거 본문"}
+    src = ["SYNTH1-1991-0001/SYNTH1-1991-0001-0002", "SYNTH1-1991-0001/SYNTH1-1991-0001-0009"]
+    out, n = ga.with_sources(hits, src, docs, bodies)
+    assert n == 1 and len(out) == 5 and out[1]["doc_id"].endswith("0002")
+    assert out[4]["doc_id"].endswith("0009") and out[4]["inserted"] and out[4]["fields"] == {"docno": "총무-9"}
+    assert ga.with_sources(hits, src[:1], docs, bodies) == (hits, 0)
+
+
+def test_make_sample_variants(tmp_path):
+    """#157 표본: 원래 답 + 인용 바꿈 + 딴소리, id는 새로 매기고 종류는 variant에만"""
+    ms = _load("answer_make_sample", "eval/answer/make_sample.py")
+    f = {"key": K1, "docno": "총무 1-1", "case": "도로점용허가", "result": "허가", "company": "예시", "rep": "홍",
+         "date_ko": "1991년 1월 2일", "city": "예시시", "dept": "총무과", "addr": "예시시 중앙로 1", "recipient": "예시 귀하"}
+    rows = []
+    for k in range(4):
+        rows.append({**row(f"a{k}", f"처리결과: 허가 [{K1}]", (K1, K2, K3)), "type": "처리결과",
+                     "question": f"문서번호 총무 1-1 문서에서 도로점용허가 신청의 처리결과는 무엇인가? {k}",
+                     "source_docs": [K1], "cited": [K1]})
+    rows.append({**row("a9", "없다", (K2,), answerable=False), "source_docs": [], "cited": []})
+    out = ms.build({"rows": rows}, {K1: f}, n_swap=2, n_off=2, seed=1)
+    kinds = [r["variant"] for r in out]
+    assert kinds.count("original") == 4 and kinds.count("cite_swap") == 2 and kinds.count("off_topic") == 2
+    assert [r["id"] for r in out] == [f"c{i:02d}" for i in range(1, 9)]
+    for r in out:
+        if r["variant"] == "cite_swap":
+            assert r["cited"][0] in (K2, K3) and f"[{r['cited'][0]}]" in r["answer"]
+        if r["variant"] == "off_topic":
+            assert r["off_topic"]["answered"] != "result" and r["cited"] == [K1] and "처리결과" not in r["answer"]
+    with pytest.raises(SystemExit, match="모자람"):
+        ms.build({"rows": rows}, {K1: f}, n_swap=9, n_off=0, seed=1)
+
+
+def test_score_pages_have_csp_and_source_docs(psheet, tmp_path):
+    """PR 159 보안 리뷰 ④ 메타 CSP, #158 정답 근거 문서를 검색 문서와 따로 (검색이 놓친 문서는 OCR 글로)"""
+    hs = psheet.source_view.__globals__
+    assert "default-src 'none'" in hs["CSP"] and "img-src file:" in hs["CSP"]
+    work = tmp_path / "work"
+    (work / "platform").mkdir(parents=True)
+    (work / "ocr_platform" / "SYNTH-V1").mkdir(parents=True)
+    (work / "platform" / "SYNTH-V1.json").write_text(json.dumps([{"vol": "SYNTH-V1", "doc_id": "d1", "pages": ["p1"]}]),
+                                                     encoding="utf-8")
+    (work / "ocr_platform" / "SYNTH-V1" / "p1.json").write_text(json.dumps({"lines": ["근거", "글"]}), encoding="utf-8")
+    v = psheet.source_view({"source_docs": ["SYNTH-V1/d1"], "retrieved": [{"key": "SYNTH-V1/d9", "rank": 1, "context": "x"}]},
+                           {}, work)
+    assert v == [{"key": "SYNTH-V1/d1", "pages": [], "rank": None, "text": "근거 글"}]
+    pw, a, b = pw_fixture()
+    rows, _ = psheet.build(pw, a, b, n=3, seed=22)
+    page = psheet.html(rows, pw["label"], "s")
+    assert 'http-equiv="Content-Security-Policy"' in page and "__CSP__" not in page and "정답 근거 문서" in page
+    hsm = _load("answer_human_sheet_m", "eval/answer/human_sheet.py")
+    ans = {"label": "t", "rows": [{**row("c01", f"답 [{K1}]", (K2,)), "source_docs": [K1], "cited": [K1], "variant": "cite_swap",
+                                   "source_id": "a07"}]}
+    page = hsm.score_html(ans)
+    assert 'http-equiv="Content-Security-Policy"' in page and "cite_swap" not in page and "a07" not in page
+    # 채점 기준: 위쪽에 펼친 채 문항별 예시 표와 '보지 않는 것' (2026-12-03 채점 혼동 뒤)
+    assert '<details class="block" open>' in page and "__GUIDE__" not in page
+    for want in ("값은 틀렸지만 물은 항목", "발신 부서", "정답과 같은지", "인용 id = 정답 근거 문서 id", "보지 않는 것"):
+        assert want in page, want
+    pw_page = psheet.html(rows, pw["label"], "s")
+    assert "__GUIDE__" not in pw_page and "표현만 다름" in pw_page and "보지 않는 것" in pw_page
