@@ -104,7 +104,8 @@ GOT=$(sha "$TRIVY")
 
 img_of() { [ -f "$1" ] && sed -n 's/^[[:space:]]*image:[[:space:]]*\([^[:space:]]*\).*/\1/p' "$1"; }
 # 데모 Keycloak(k8s/keycloak.yaml, https://github.com/reddol18/docflow/issues/39)은 따로 올리는 것이라 k3s에 없으면 건너뛰기만 (실패 아님)
-OPTIONAL=$(img_of "$HERE/../k8s/keycloak.yaml" | sort -u)
+# 운영 추적 Phoenix(k8s/phoenix.yaml, https://github.com/reddol18/docflow/issues/23)도 따로 올린다(scripts/phoenix.ps1) — 같게 건너뛰기만
+OPTIONAL=$( { img_of "$HERE/../k8s/keycloak.yaml"; img_of "$HERE/../k8s/phoenix.yaml"; } | sort -u)
 IMAGES=$( { img_of "$HERE/../k8s/docs.yaml"; printf '%s\n' "$OPTIONAL"; } | sed '/^$/d' | sort -u)  # 맥: ~/doc_platform/k8s
 [ -n "$IMAGES" ] || { echo "k8s/docs.yaml에서 image:를 찾지 못함"; exit 1; }
 # 이미지 tar(가장 큰 것 약 2GB)·trivy DB를 맥 디스크에 쓰므로 먼저 여유 확인 (반드시) — scripts/mac/disk_check.sh

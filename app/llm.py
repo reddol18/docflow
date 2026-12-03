@@ -13,6 +13,8 @@ text-embedding-3-small이면 1536·모음 'documents'(지금 그대로), 다른 
 모음은 'documents_<모델>_<차원>'. 있는 모음의 차원이 EMBED_DIM과 다르면 시작할 때 멈춘다.
 
 모든 호출은 store.usage 표에 토큰·비용을 남긴다 (local은 0원).
+추적 (https://github.com/reddol18/docflow/issues/23): TRACE_OTLP_ENDPOINT가 있으면 호출마다 Phoenix span — 모델·토큰·비용·지연·
+  지시문 버전·입력 문서 id만, 입력·출력 본문은 싣지 않는다 (app/tracing.py). 없으면 꺼짐.
 비용 한도 (https://github.com/reddol18/docflow/issues/7) — openai 제공자만. local(내부 주소만)은 돈이 들지 않아 보지 않는다:
   예산 둘: index(색인·수정 — 추출·판독·임베딩) DAILY_BUDGET_USD, query(검색·질문 — 질의 임베딩·답변) DAILY_QUERY_BUDGET_USD.
           검색·질문이 그날 예산을 다 써도 색인·수정은 멈추지 않는다. 날짜는 KST
@@ -47,7 +49,7 @@ from urllib.parse import urlsplit
 
 from openai import OpenAI
 
-from app import cancel, errors, fields, store
+from app import cancel, errors, fields, store, tracing
 
 PROVIDERS = ("openai", "local", "off")
 MODEL_ENV = {"extract": "EXTRACT_MODEL", "cell": "CELL_MODEL", "embed": "EMBED_MODEL", "chat": "CHAT_MODEL"}
@@ -244,6 +246,16 @@ def price_of(model):
     return p
 
 
+def cost_parts(model, tin, tout):
+    """추적용 비용 (입력 USD, 출력 USD) — _metered 정산과 같은 계산. local 제공자는 0원, 가격표에 없는 모델은 None (app/tracing.py)"""
+    if PROVIDER.name == "local":
+        return 0.0, 0.0
+    p = PRICE.get(model)
+    if p is None:
+        return None
+    return tin * p[0] / 1e6, tout * p[1] / 1e6
+
+
 def estimate_usd(model, tin_max, tout_max):
     """예약할 비용 상한 (USD)"""
     pi, po = price_of(model)
@@ -351,7 +363,8 @@ def extract(vol, lines, schema=None):
         return {}
     model = PROVIDER.model("extract")
     tin_max = tokens_max(*(x["content"] for x in messages), messages=len(messages))
-    with _metered(vol, "extract", model, "index", tin_max, EXTRACT_MAX_TOKENS) as m:
+    with (_metered(vol, "extract", model, "index", tin_max, EXTRACT_MAX_TOKENS) as m,
+          tracing.llm_call("extract", "index", tracing.prompt_version(messages[0]["content"]))):
         r = client().chat.completions.create(
             model=model,
             temperature=0,
@@ -385,7 +398,8 @@ def read_cell(vol, field, png):
     url = "data:image/png;base64," + base64.b64encode(png).decode()
     # 이미지 토큰 상한을 모르는 모델(가격표에는 있는데 IMAGE_TOKENS에 없음)은 가장 큰 값으로
     tin_max = tokens_max(CELL_PROMPT[field]) + IMAGE_TOKENS.get(model, max(IMAGE_TOKENS.values()))
-    with _metered(vol, f"read_{field}", model, "index", tin_max, CELL_MAX_TOKENS) as m:
+    with (_metered(vol, f"read_{field}", model, "index", tin_max, CELL_MAX_TOKENS) as m,
+          tracing.llm_call(f"read_{field}", "index", tracing.prompt_version(CELL_PROMPT[field]))):
         r = client().chat.completions.create(
             model=model,
             temperature=0,
@@ -406,7 +420,8 @@ def read_cell(vol, field, png):
 def embed(vol, texts, scope="index", user_id=None):
     """scope: index(색인·수정) | query(검색 질의 — user_id는 부른 사람). 제공자가 off면 LLMOff"""
     model = PROVIDER.model("embed")
-    with _metered(vol, "embed", model, scope, tokens_max(*texts, messages=len(texts)), 0, user_id) as m:
+    with (_metered(vol, "embed", model, scope, tokens_max(*texts, messages=len(texts)), 0, user_id) as m,
+          tracing.llm_call("embed", scope)):  # 임베딩은 지시문이 없다 (지시문 버전 없음)
         r = client().embeddings.create(model=model, input=texts)
         m.usage = r.usage
     vecs = [d.embedding for d in r.data]
@@ -561,7 +576,10 @@ def answer(question, docs, schema=None, user_id=None):
     messages = answer_messages(question, docs, schema)
     model = PROVIDER.model("chat")
     tin_max = tokens_max(*(x["content"] for x in messages), messages=len(messages))
-    with _metered("-", "answer", model, "query", tin_max, ANSWER_MAX_TOKENS, user_id) as m:
+    # 추적: 입력 문서 id = 넘긴 근거 문서(철/문서), 지시문 버전 = 답변 지시문 + 경계 알림 (app/tracing.py)
+    with (_metered("-", "answer", model, "query", tin_max, ANSWER_MAX_TOKENS, user_id) as m,
+          tracing.docs([cite_key(d["vol"], d["doc_id"]) for d in docs]),
+          tracing.llm_call("answer", "query", tracing.prompt_version(ANSWER_PROMPT, ANSWER_REMINDER))):
         r = client().chat.completions.create(
             model=model, temperature=0, max_tokens=ANSWER_MAX_TOKENS, messages=messages)
         m.usage = r.usage

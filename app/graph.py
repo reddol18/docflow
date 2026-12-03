@@ -35,7 +35,7 @@ import cv2
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
-from app import cancel, errors, fields, flags, grounding, kinds, layout, line_crops, llm, ocr, store
+from app import cancel, errors, fields, flags, grounding, kinds, layout, line_crops, llm, ocr, store, tracing
 
 # 검토 표시 규칙은 app/flags.py. 환경변수 FLAG_CONFIG(JSON)로 기준값·추가 규칙을 덮어쓸 수 있다.
 # 예: FLAG_CONFIG='{"conf_date": 0.9, "rules": ["doc_head", "rec_part"]}'
@@ -151,14 +151,16 @@ def _llm_of(b, rule, schema=None):
 
 
 def traced(name, fn):
-    """노드 시작·끝·오류를 events 표에 남긴다 (대시보드 진행 화면용)."""
+    """노드 시작·끝·오류를 events 표에 남긴다 (대시보드 진행 화면용).
+    추적이 켜져 있으면(app/tracing.py) 노드마다 span 하나 — 이름·철·문서 id·지연·오류 종류만 (상태·입출력 값 없음)"""
     def run(s):
         vol, doc = s.get("vol"), s.get("doc_id")
         cancel.check(vol)  # 워커가 그래프 임대를 잃었으면 노드 경계에서 끊는다 (app/cancel.py)
         store.event(vol, name, "start", doc)
         t0 = time.time()
         try:
-            out = fn(s)
+            with tracing.span(name, vol, doc):
+                out = fn(s)
         except Exception as e:
             # 비용 한도는 오류가 아니라 멈춤 (https://github.com/reddol18/docflow/issues/7) — 진행 화면이 따로 그린다
             phase = "budget" if isinstance(e, llm.BudgetExceeded) else "error"
@@ -358,7 +360,9 @@ def index(s: VolState):
         return {"indexed": len(docs), "embedded": 0}
     for i in range(0, len(docs), 64):
         chunk = docs[i:i + 64]
-        store.upsert_vectors(chunk, llm.embed(s["vol"], [doc_text(s["vol"], d) for d in chunk]))
+        with tracing.docs([d["doc_id"] for d in chunk]):  # 추적: 이 임베딩 호출의 입력 문서 id
+            vecs = llm.embed(s["vol"], [doc_text(s["vol"], d) for d in chunk])
+        store.upsert_vectors(chunk, vecs)
     return {"indexed": len(docs), "embedded": len(docs)}
 
 

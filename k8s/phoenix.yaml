@@ -1,0 +1,124 @@
+# 운영 추적 저장·화면 Arize Phoenix (https://github.com/reddol18/docflow/issues/23 조건 1·7). docflow·워커가 OTLP HTTP로 보낸
+# LLM 호출·그래프 노드 span을 받아 Postgres에 쌓고 화면으로 보여 준다. 보내는 쪽: app/tracing.py (TRACE_OTLP_ENDPOINT, k8s/docs.yaml).
+# docs 네임스페이스와 따로 둔다 (k8s/keycloak.yaml과 같은 까닭): docs의 ResourceQuota(한도 메모리 여유 약 768Mi)·PVC(4/4)를 쓰지 않게,
+# 그리고 지우기 쉽게 (kubectl delete namespace phoenix — 추적 데이터는 Postgres의 phoenix DB에 남는다. 지우려면 DROP DATABASE phoenix).
+#
+# 저장소: 기존 docs Postgres의 따로 둔 데이터베이스 phoenix, 사용자 phoenix (PVC를 새로 두지 않는다 — 컨테이너 1개).
+#   docflow DB와 같은 서버지만 사용자·DB가 다르고, 두 DB 모두 PUBLIC CONNECT를 거둔다 (phoenix 사용자는 docflow DB에 붙지 못함).
+#   만들기: scripts/offline/phoenix_db.sh (맥: scripts/phoenix.ps1 → scripts/mac/phoenix.sh, 폐쇄망: install.sh가 부른다).
+#   비밀번호: Secret phoenix/phoenix-pg(password, 영숫자 무작위 — URL에 그대로 넣을 수 있게). 값은 이 파일·로그에 없다.
+#   TLS: docflow와 같은 verify-full + 내부 CA(ConfigMap docflow-ca를 phoenix 네임스페이스로 복사 — phoenix_db.sh).
+#   Phoenix는 URL의 sslmode·sslrootcert를 asyncpg SSL 문맥으로 바꾼다 (arize-phoenix 22.1.0 src/phoenix/db/pg_config.py).
+#   크기: span에 본문이 없어 작다. 30일 지난 추적은 지운다 (PHOENIX_DEFAULT_RETENTION_POLICY_DAYS) — pg-data PVC(1Gi)를 docflow와 함께 쓴다.
+#
+# 바깥 송신 없음 (반출 규칙, 조건 7): 나가는 곳은 DNS와 docs Postgres 5432뿐 (NetworkPolicy). 그 위에 Phoenix 쪽 설정도 끈다 —
+#   PHOENIX_TELEMETRY_ENABLED=false(FullStory·Scarf 픽셀), PHOENIX_ALLOW_EXTERNAL_RESOURCES=false(웹 글꼴·원격 측정·WASM 받기),
+#   PHOENIX_DISABLE_MODEL_COST_AUTO_UPDATE=true(GitHub에서 모델 가격 받기), PHOENIX_ALLOWED_PROVIDERS=NONE(플레이그라운드 LLM 제공자 숨김).
+#   Phoenix 서버 자체 추적(PHOENIX_SERVER_INSTRUMENTATION_*)은 기본 꺼짐 그대로 둔다.
+# 들어오는 곳: docflow API·워커 → 6006(OTLP HTTP /v1/traces)뿐. 화면은 다른 관리 화면처럼 port-forward로만 (Service는 ClusterIP):
+#   맥에서 kubectl port-forward -n phoenix svc/phoenix 6006:6006 → 이 PC에서 ssh -L 6006:127.0.0.1:6006 → http://localhost:6006
+#   인증(PHOENIX_ENABLE_AUTH)은 끈다: 켜면 OTLP 수신에도 API 키가 필요해 docflow 쪽 키 관리가 생긴다. 대신 위 NetworkPolicy로
+#   docflow·워커만 들이고, 화면은 클러스터 권한(port-forward)이 있는 사람만 본다. span에는 본문이 없다 (app/tracing.py 허용 목록).
+#   gRPC 4317은 열지 않는다 (Service·NetworkPolicy에 없음).
+# 평문: docflow → phoenix 6006은 http (클러스터 안, 위 NetworkPolicy로 docflow·워커만). 내부 CA의 이름 제약에 phoenix 이름이 없어
+#   https면 CA를 다시 만들어야 한다 (keycloak과 같은 사정). 남은 평문 목록: k8s/docs.yaml 머리말.
+# 이미지: arize-phoenix 22.1.0 nonroot 판(distroless, uid 65532), 태그+다이제스트 고정. amd64 압축 약 316MB.
+#   폐쇄망 묶음은 이 다이제스트 그대로 싣는다 (scripts/offline/build_bundle.sh). 판을 올리면 다이제스트도 (sh scripts/mac/image_tags.sh)
+# 라이선스: Elastic License 2.0 — 고객 환경에 직접 설치해 쓰는 것은 되고 관리형 서비스로 되파는 것은 막힌다 (docs/design.md '운영 추적').
+# 컨테이너 최소 권한 (https://github.com/reddol18/docflow/issues/29): docs.yaml과 같음.
+apiVersion: v1
+kind: Namespace
+metadata: {name: phoenix, labels: {purpose: doc-platform-tracing}}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: phoenix-quota, namespace: phoenix}
+spec:
+  hard: {requests.cpu: 500m, requests.memory: 512Mi, limits.memory: 1Gi, persistentvolumeclaims: "0"}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: phoenix}
+spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-dns, namespace: phoenix}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+    ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+# 나가는 곳은 docs Postgres뿐 (저장소). 바깥(공인 IP)·다른 서비스로는 못 나간다
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: phoenix-egress, namespace: phoenix}
+spec:
+  podSelector: {matchLabels: {app: phoenix}}
+  policyTypes: [Egress]
+  egress:
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: docs}}, podSelector: {matchLabels: {app: postgres}}}]
+    ports: [{protocol: TCP, port: 5432}]
+---
+# 들어오는 것은 docflow API·워커의 OTLP HTTP(6006)뿐. 화면은 port-forward라 이 정책을 거치지 않는다
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: phoenix-from-docflow, namespace: phoenix}
+spec:
+  podSelector: {matchLabels: {app: phoenix}}
+  policyTypes: [Ingress]
+  ingress:
+  - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: docs}},
+            podSelector: {matchExpressions: [{key: app, operator: In, values: [docflow, docflow-worker]}]}}]
+    ports: [{protocol: TCP, port: 6006}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: phoenix, namespace: phoenix}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # DB 마이그레이션을 한 파드만 돌린다
+  selector: {matchLabels: {app: phoenix}}
+  template:
+    metadata: {labels: {app: phoenix}}
+    spec:
+      # 이미지 사용자 65532(distroless nonroot). PVC 없음 — 쓰는 곳은 emptyDir(작업 폴더·/tmp)뿐
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      automountServiceAccountToken: false  # k8s API를 쓰지 않는다
+      enableServiceLinks: false  # 서비스 이름(phoenix)으로 PHOENIX_* 환경 변수가 들어가지 않게 (Phoenix 설정 변수와 이름이 겹친다)
+      containers:
+      - name: phoenix
+        image: arizephoenix/phoenix:version-22.1.0-nonroot@sha256:c72f6ca6d61b19d1f037c4e0830d030ef219d6ef31076a7d2b8b0adc191dcccd  # 다이제스트 고정 (https://github.com/reddol18/docflow/issues/46)
+        env:
+        - {name: PHOENIX_HOST, value: "0.0.0.0"}  # 이미지 기본 '::' — IPv4 단일 스택 클러스터에서도 받게
+        - {name: PHOENIX_PORT, value: "6006"}
+        - {name: PHOENIX_WORKING_DIR, value: /phoenix-work}
+        # 아래 URL의 $(PHOENIX_PG_PASSWORD)는 kubelet이 바로 위 변수로 채운다 (앞에 둔 변수만 — 순서를 바꾸지 않는다, tests/test_tracing.py)
+        - {name: PHOENIX_PG_PASSWORD, valueFrom: {secretKeyRef: {name: phoenix-pg, key: password}}}
+        - {name: PHOENIX_SQL_DATABASE_URL, value: "postgresql://phoenix:$(PHOENIX_PG_PASSWORD)@postgres.docs.svc.cluster.local:5432/phoenix?sslmode=verify-full&sslrootcert=/etc/docflow-ca/ca.crt"}
+        - {name: PHOENIX_DEFAULT_RETENTION_POLICY_DAYS, value: "30"}
+        - {name: PHOENIX_ENABLE_AUTH, value: "false"}  # 머리말 '들어오는 곳'
+        - {name: PHOENIX_TELEMETRY_ENABLED, value: "false"}
+        - {name: PHOENIX_ALLOW_EXTERNAL_RESOURCES, value: "false"}
+        - {name: PHOENIX_DISABLE_MODEL_COST_AUTO_UPDATE, value: "true"}
+        - {name: PHOENIX_ALLOWED_PROVIDERS, value: "NONE"}
+        - {name: HOME, value: /phoenix-work}
+        ports: [{containerPort: 6006}]
+        resources: {requests: {cpu: 100m, memory: 384Mi}, limits: {memory: 1Gi}}
+        readinessProbe: {httpGet: {path: /healthz, port: 6006}, initialDelaySeconds: 10, periodSeconds: 10}
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+        volumeMounts:
+        - {name: work, mountPath: /phoenix-work}
+        - {name: tmp, mountPath: /tmp}
+        - {name: ca, mountPath: /etc/docflow-ca, readOnly: true}
+      volumes:
+      - {name: work, emptyDir: {sizeLimit: 256Mi}}
+      - {name: tmp, emptyDir: {sizeLimit: 256Mi}}
+      - {name: ca, configMap: {name: docflow-ca}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: phoenix, namespace: phoenix}
+spec: {selector: {app: phoenix}, ports: [{port: 6006}]}

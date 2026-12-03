@@ -26,3 +26,10 @@ PyYAML==6.0.2
 # 기반 이미지에 든 판을 고친 판으로 (setuptools 안 jaraco.context 6.1.0·wheel 0.46.3, https://github.com/reddol18/docflow/issues/44)
 setuptools==84.2.1
 wheel==0.48.0
+# 운영 추적 → 고객 환경 안 Arize Phoenix (https://github.com/reddol18/docflow/issues/23, app/tracing.py). TRACE_OTLP_ENDPOINT가 없으면 불러오지도 않는다.
+# Phoenix 서버 패키지(arize-phoenix)는 넣지 않는다 — 서버는 k8s/phoenix.yaml의 이미지
+opentelemetry-api==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+openinference-instrumentation==0.1.84
+openinference-instrumentation-openai==0.1.78

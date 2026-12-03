@@ -12,7 +12,8 @@
 # docflow는 sslmode=verify-full), Qdrant TLS + API 키. 인증서는 이 PC의 내부 데모 CA(scripts/ca.ps1)가 서비스마다 따로 발급하고,
 # apply 전에 scripts/tls_secrets.ps1이 넣는다: Secret tls-web·tls-postgres·tls-qdrant(kubernetes.io/tls), qdrant-api-key(무작위),
 # ConfigMap docflow-ca(CA 인증서 — 공개 값). 없으면 맥 deploy.sh가 apply 전에 멈춘다.
-# 남은 평문: web(Next) → docflow:8000 (클러스터 안, 아래 NetworkPolicy로 web 파드만)
+# 남은 평문: web(Next) → docflow:8000 (클러스터 안, 아래 NetworkPolicy로 web 파드만),
+#   docflow·워커 → Phoenix 6006 추적 (클러스터 안, NetworkPolicy docflow-to-phoenix — span에 본문 없음, k8s/phoenix.yaml 머리말)
 apiVersion: v1
 kind: Namespace
 metadata: {name: docs, labels: {purpose: doc-platform}}
@@ -75,6 +76,28 @@ spec:
   egress:
   - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: keycloak}}, podSelector: {matchLabels: {app: keycloak}}}]
     ports: [{protocol: TCP, port: 8080}]
+---
+# 운영 추적 (https://github.com/reddol18/docflow/issues/23, k8s/phoenix.yaml): docflow API·워커 → Phoenix OTLP HTTP 6006만,
+# Phoenix → Postgres 5432(추적 저장소 — 같은 서버의 따로 둔 DB phoenix)만. Phoenix가 없어도 해가 없다 (추적만 빠짐, app/tracing.py)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: docflow-to-phoenix, namespace: docs}
+spec:
+  podSelector: {matchExpressions: [{key: app, operator: In, values: [docflow, docflow-worker]}]}
+  policyTypes: [Egress]
+  egress:
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: phoenix}}, podSelector: {matchLabels: {app: phoenix}}}]
+    ports: [{protocol: TCP, port: 6006}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: postgres-from-phoenix, namespace: docs}
+spec:
+  podSelector: {matchLabels: {app: postgres}}
+  policyTypes: [Ingress]
+  ingress:
+  - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: phoenix}}, podSelector: {matchLabels: {app: phoenix}}}]
+    ports: [{protocol: TCP, port: 5432}]
 ---
 # docflow API(8000)는 web 파드(Next)에서만. 이 PC 개발 서버는 kubectl port-forward라 NetworkPolicy를 거치지 않는다
 apiVersion: networking.k8s.io/v1
@@ -410,6 +433,9 @@ spec:
         #   사람 검토에서 멈추고(화면 실행 = human 모드), 그 문서의 벡터는 지운다. /search·/ask는 503
         - {name: LLM_PROVIDER, value: "openai"}
         # - {name: LLM_BASE_URL, value: "http://ollama.llm.svc.cluster.local:11434/v1"}
+        # 운영 추적 → Phoenix (app/tracing.py, k8s/phoenix.yaml). 빼면 꺼짐. 호스트는 클러스터 안만 (공인 주소면 시작할 때 멈춤).
+        # Phoenix가 없거나 죽어도 앱은 그대로 — 추적만 빠지고 서버 로그에 한 줄. 워커도 같은 값
+        - {name: TRACE_OTLP_ENDPOINT, value: "http://phoenix.phoenix.svc.cluster.local:6006/v1/traces"}
         - {name: PYTHONUNBUFFERED, value: "1"}
         - {name: HOME, value: /home/app}  # 아래 emptyDir (루트 파일시스템이 읽기 전용이라 홈 아래 캐시도 여기에)
         # 인증 (app/auth.py 머리말). 설치 환경마다: local / oidc / local,oidc
@@ -518,6 +544,7 @@ spec:
         - {name: DAILY_BUDGET_USD, value: "3.0"}  # 예산은 DB(budget_day)에서 API와 함께 센다 — 값은 API와 같게
         - {name: DAILY_QUERY_BUDGET_USD, value: "0.6"}
         - {name: LLM_PROVIDER, value: "openai"}  # API와 같게 (LLM 설정을 바꾸면 두 곳 다)
+        - {name: TRACE_OTLP_ENDPOINT, value: "http://phoenix.phoenix.svc.cluster.local:6006/v1/traces"}  # API와 같게 (app/tracing.py)
         - {name: AUTH_MODES, value: "local"}  # 앱 모듈을 불러올 때 읽는다 (워커는 로그인 경로를 쓰지 않음)
         - {name: PYTHONUNBUFFERED, value: "1"}
         - {name: HOME, value: /home/app}
