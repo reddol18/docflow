@@ -159,7 +159,7 @@ def simple_prompt(instruction, data, out_model):
 
 def parse(text, model):
     """응답 글에서 JSON 객체 하나를 읽는다 (앞뒤 설명·코드 울타리·생각 모드 모델의 <think>…</think>는 건너뜀). 못 읽으면 ValueError"""
-    s = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
+    s = re.sub(r"<think>.*?(</think>|$)", "", text or "", flags=re.S)  # 잘려서 닫히지 않은 생각 글도 지운다
     i, j = s.find("{"), s.rfind("}")
     if i < 0 or j <= i:
         raise ValueError("JSON 객체 없음")

@@ -87,6 +87,8 @@ def test_parse_skips_think_block():
     """생각 모드 로컬 모델(qwen3 등)이 content에 섞는 <think>…{중괄호}…</think>는 건너뛴다"""
     r = judge.parse('<think>{"refused": 1} 고민 {x}</think>\n{"reason": "r", "refused": 0}', judge.Refusal)
     assert r.refused == 0
+    with pytest.raises(ValueError):  # 토큰 한도로 잘려 닫히지 않은 생각 글 — 그 안의 중괄호를 답으로 읽지 않는다
+        judge.parse('<think>{"reason": "r", "refused": 1} 고민이 길어', judge.Refusal)
 
 
 W = dt.date(2026, 11, 2)  # 월요일

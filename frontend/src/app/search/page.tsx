@@ -77,7 +77,7 @@ function Search() {
     setBusy(kind);
     setErr(null);
     const prev = last.current;
-    // 앞 결과가 0건이면 누를 것이 없었다 — 그 질의는 서버가 0건 신호로 이미 남겼다
+    // 앞 검색이 0건이면 누를 것이 없었다 — 그 질의는 서버(/search)가 0건 신호로 이미 남겼다
     if (prev && !prev.clicked && !prev.empty && prev.q !== query.trim() && Date.now() - prev.at < REQUERY_MS) send({ kind: "requery" });
     try {
       let n: number;
@@ -95,7 +95,7 @@ function Search() {
       setVote(null);
       setReason("");
       setVoteMsg(null);
-      last.current = { at: Date.now(), q: query.trim(), clicked: false, empty: n === 0 };
+      last.current = { at: Date.now(), q: query.trim(), clicked: false, empty: kind === "search" && n === 0 };
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {

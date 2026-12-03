@@ -106,7 +106,7 @@ function JudgeCard({ j, signals, admin }: { j: JudgeSummary; signals?: SignalCou
     <Card title="운영 평가 — 답변 근거 충실도 표본 심판·검색 신호">
       <p className="text-xs text-slate-500">
         {j.on
-          ? `답의 ${Math.round(j.rate * 100)}%를 로컬 심판 모델로 채점 (지시문 ${j.version}). 경고: 주간 평균 < ${j.baseline} 또는 지난주보다 ${Math.round(j.drop * 100)}%p 넘게 하락. ${j.min_samples}건 미만 주는 판정하지 않음.`
+          ? `답의 ${(j.rate * 100).toFixed(1)}%를 로컬 심판 모델로 채점 (워커 설정, 없으면 최근 14일 실제 뽑힌 몫) (지시문 ${j.version}). 경고: 주간 평균 < ${j.baseline} 또는 지난주보다 ${Math.round(j.drop * 100)}%p 넘게 하락. ${j.min_samples}건 미만 주는 판정하지 않음.`
           : "표본 심판 꺼짐 (JUDGE_BASE_URL·JUDGE_MODEL 없음) — 예전 점수만 보입니다."}
       </p>
       <div className="mt-2 overflow-x-auto">
