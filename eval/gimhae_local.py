@@ -53,6 +53,26 @@ def local_env(base_url, data_dir):
             "DATA_DIR": str(data_dir)}
 
 
+PROXY_ENVS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+
+
+def local_client(base_url):
+    """이 PC Ollama 클라이언트 — 프록시를 따르지 않는다(httpx trust_env=False: 환경변수·Windows 시스템 프록시를 읽지 않음).
+    기본 클라이언트는 프록시 설정이 있으면 루프백 요청도 프록시로 보낼 수 있어 문서 글이 PC 밖으로 나갈 수 있다 (PR 192 보안 리뷰)"""
+    import httpx  # noqa: PLC0415
+    from openai import OpenAI  # noqa: PLC0415
+    return OpenAI(api_key="unused", base_url=loopback_url(base_url), timeout=600, max_retries=2,
+                  http_client=httpx.Client(trust_env=False, timeout=600))
+
+
+def query_year(v):
+    """질의 파일의 연도 칸("1999" 글자도 있다) → 정수 또는 None. 문서 연도(fields.year_of)는 정수라 글자 그대로면
+    메모리 낱말·문서번호 후보가 모두 걸러진다 — 운영 /search는 정수로 받는다"""
+    if v in (None, ""):
+        return None
+    return int(v)
+
+
 def gold_keys(relevant, by_doc):
     """질의 정답(doc_id 목록) → 'vol/doc_id' 목록. 같은 doc_id가 여러 철에 있으면 모두"""
     return [k for d in relevant for k in by_doc.get(d, [])]
@@ -87,6 +107,9 @@ def main(argv=None):
     qdir = out / f"qdrant_{label}"
     os.environ.pop("OPENAI_API_KEY", None)
     os.environ.pop("QDRANT_API_KEY_FILE", None)
+    for k in PROXY_ENVS:
+        os.environ.pop(k, None)
+    os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost,::1"
     os.environ.update(local_env(base, out / "data_unused"))
 
     import warnings  # noqa: PLC0415
@@ -101,6 +124,7 @@ def main(argv=None):
     model, dim, name = store.embed_config(os.environ)
     assert (model, dim, name) == (MODEL, DIM, "documents_bge-m3_1024"), (model, dim, name)
     assert llm.PROVIDER.name == "local" and llm.PROVIDER.base_url == base
+    llm._client = local_client(base)  # llm.embed가 쓰는 클라이언트 — 프록시 없이 (운영 make_client 대신)
     store.add_usage = lambda *x, **k: None  # 사용량 기록(Postgres)은 끈다 — 이 측정에는 DB가 없다
     cancel.check = lambda vol: None
     store.load_ocr = lambda vol, page: cc.page_ocr(work, vol, page)  # graph.doc_text가 PoC OCR을 읽게
@@ -139,7 +163,8 @@ def main(argv=None):
 
     # ---- 질의 ----
     qs = [json.loads(ln) for ln in Path(a.queries).read_text(encoding="utf-8").splitlines() if ln.strip()]
-    queries = [{"id": x["id"], "type": x["type"], "q": x["q"], "year": x.get("year"), "answerable": bool(x.get("relevant")),
+    queries = [{"id": x["id"], "type": x["type"], "q": x["q"], "year": query_year(x.get("year")),
+                "answerable": bool(x.get("relevant")),
                 "gold": gold_keys(x.get("relevant") or [], by_doc)} for x in qs]
     unknown_gold = sum(1 for x in qs for g in (x.get("relevant") or []) if g not in by_doc)
     t1 = time.time()

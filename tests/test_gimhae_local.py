@@ -38,6 +38,23 @@ def test_local_env_is_local_bge_m3_without_openai():
     assert not any("OPENAI" in k for k in env)
 
 
+def test_local_client_ignores_proxy_settings(monkeypatch):
+    """프록시 환경변수가 있어도 루프백 요청을 프록시로 보내지 않는다 (PR 192 보안 리뷰)"""
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.example:3128")
+    c = gl.local_client("http://127.0.0.1:11434/v1")
+    assert c._client._trust_env is False
+    assert not c._client._mounts or all(t is None for t in c._client._mounts.values())
+    with pytest.raises(SystemExit):
+        gl.local_client("https://api.openai.com/v1")
+
+
+def test_query_year_is_int():
+    """질의 파일 연도가 글자여도 정수 문서 연도와 견줄 수 있게 (PR 192 코드 리뷰)"""
+    assert gl.query_year("1999") == 1999 and gl.query_year(1999) == 1999
+    assert gl.query_year(None) is None and gl.query_year("") is None
+
+
 def test_gold_keys_maps_doc_ids_to_vol_keys():
     by_doc = {"d1": ["v1/d1"], "d2": ["v1/d2", "v2/d2"]}
     assert gl.gold_keys(["d2", "d1", "없음"], by_doc) == ["v1/d2", "v2/d2", "v1/d1"]
