@@ -33,7 +33,8 @@ WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 DOCFLOW_URL=http://docflow:8000 HOME=/tmp
 # 기반 node 이미지 층의 alpine 패키지 중 고친 판이 나온 것만 올린다 (busybox·openssl HIGH 7건, https://github.com/reddol18/docflow/issues/186).
 # apk upgrade 전체가 아니라 이름과 최소 판(>=)을 적어 바뀌는 범위를 고정한다 — 저장소에 그 판이 없으면 빌드가 멈춘다.
-# 기반 이미지가 이 판 이상을 넣게 되면(node 다음 판) 이 줄을 지운다. 판은 빌드 로그(apk info -v)에 남는다
+# 기반 이미지가 이 판 이상을 넣게 되면(node 다음 판) 이 줄을 지운다. 들어간 판은 apk info -v로 맥의 ~/docflow_web_build.log에
+# 찍힌다(층 캐시를 쓴 빌드면 안 찍힘 — 그때는 파드에서 apk info -v)
 RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
         'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' \
     && apk info -v | grep -E '^(busybox|busybox-binsh|ssl_client|libssl3|libcrypto3)-[0-9]'
