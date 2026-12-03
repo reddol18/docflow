@@ -86,6 +86,28 @@ Windows ─(ssh 터널 → kubectl port-forward)→ docs 네임스페이스 (k3s
   감사 로그 `inspect_reject`에는 단계·차례·사유 길이·오류 건수·반려자 수(`rejectors`)·철 전체 여부(되돌렸으면 함께 옮긴 문서 id `moved_ids`, 검사 중이라 막혔으면 그 문서 id `busy`)·함께 옮긴 수만(사유 원문 없음).
   철별 추정 오류율은 반려된 표본을 오류를 찾은 표본으로 센다.
 
+### 문건 종류와 종류별 목록 (https://github.com/reddol18/docflow/issues/90)
+
+소송기록 스캔처럼 문건을 종류(주장서면·첨부·증거 등)로 나누고 종류별 목록(예: 증거 목록 — 번호·문건명·제출일자·면수)을
+만드는 사업용. 색인 스키마 맨 위 `kinds:`로 정하고(`app/fields.py` 머리말), 없는 스키마는 지금과 같다 (DB 변경 없음 —
+종류·순서·예외 사유는 문서 칸 값, 제안은 그래프 상태의 문서 `info.kind`).
+
+- **칸:** 종류 칸 하나(`method: rule, rule: kind`) + 선택 칸 셋 — 순서(`order_field`, manual, 정수), 예외 사유(`exclude_field`,
+  manual), 면수(`pages_field`, 없으면 쪽 수). 종류 칸에는 '필수 + 종류 이름 코드표', 순서 칸에는 정수 형식 기계 검수가 저절로 붙는다.
+- **제안 (merge 노드):** 첫 쪽 OCR 앞 40줄에 종류별 정규식(`match`, 칸 검증 규칙과 같은 ReDoS 거르기) → 한 종류만 맞으면 확신도 1.0.
+  여러 종류가 맞으면 LLM 값이 그중 하나일 때 그것, 아니면 첫 종류 0.5. 규칙이 없으면 종류 칸 `prompt`로 **기존 추출 호출 한 번에
+  함께** 받은 LLM 값(종류 이름일 때만, LLM 확신도). 새 LLM 호출·외부 통신은 없다 — 지시문은 스키마에서 만들어지고(종류 이름·설명
+  한 줄이 더해짐) 비용 장부·입력 경계·응답 검증은 추출 그대로. 확신도 < `confidence_min`(0.8)이면 종류 칸에 검토 표시 '종류 확인'.
+- **사람 확정:** 결과·수정 화면의 종류 칸(목록에서 고름)·검토 제출·단계 승인 — 보통 칸 고치기라 수정 이력·감사 로그·흐름 규칙 그대로.
+- **목록:** 종류마다 쪽 순서대로, 순서 칸에 정수를 적은 건은 그 자리로(같은 수면 적은 건 먼저). 예외 사유가 찬 건은 목록에서 빠져
+  '제외 목록'으로 — 사유가 곧 제외 표시라 사유 없는 제외는 없다. 목록 열은 납품 양식 시트와 같은 꼴(`export.parse_sheet`), 원천에
+  `list.no`(번호)·`kind.name`·`doc.page_count`(면수)를 더했다.
+- **면수 대조:** 철 장수(올린 쪽 수)와 건 면수 합계(목록 + 제외 + 목록 없는 종류 + 미분류)를 맞대어, 다르거나 면수 칸이 정수가 아니면
+  불일치 — 철 화면 '종류별 목록' 탭, 출력 전 검증 `kind_pages`(납품 엑셀 출력 기록의 문제 수에도 들어가 일괄 삭제가 막힌다),
+  목록 엑셀의 '면수 대조' 시트.
+- **경로:** `GET /volumes/{vol}/kinds`(보기), `GET /export/kinds.xlsx`(관리자, 감사 `kinds_export_request` + 철마다 `kinds_export`).
+- **시험:** 지어낸 소송기록식 철 `tests/test_doc_kinds.py` + `tests/fixtures/schemas/court_kinds.yaml` (실제 자료 없음).
+
 ## 3. API
 
 | | |
@@ -99,6 +121,8 @@ Windows ─(ssh 터널 → kubectl port-forward)→ docs 네임스페이스 (k3s
 | `GET /search?q=&year_from=&year_to=` | Qdrant 벡터 + Postgres 낱말 결과를 RRF로 합침 |
 | `GET /ask?q=` | 상위 5건으로 GPT가 답하고 근거 doc_id를 단다 |
 | `GET /graph` | 흐름 그림 (mermaid) |
+| `GET /volumes/{vol}/kinds` | 문건 종류별 목록·제외·미분류·면수 대조 (스키마에 kinds가 있을 때만) |
+| `GET /export/kinds.xlsx?vol=` | 종류별 목록 엑셀 (목록마다 시트 + 제외 목록 + 면수 대조) — 관리자 |
 
 ## 4. 비용
 

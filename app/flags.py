@@ -10,7 +10,7 @@ import re
 from typing import NamedTuple
 
 from app import field_rules
-from app.fields import by_rule, flag_key, is_shown
+from app.fields import KIND_RULE, by_rule, flag_key, is_shown
 
 LEGACY = {
     "conf_serial": 0.9,   # 손글씨 판독 확신도가 이보다 낮으면 표시
@@ -80,11 +80,13 @@ LEGACY_TARGETS = Targets(roles={r: r for r in ROLES}, llm={"recipient": "recipie
 def targets(schema):
     """스키마에서 규칙이 볼 칸을 rule 이름으로 찾는다 (칸 이름은 기관마다 다르다 — https://github.com/reddol18/docflow/issues/72).
     LLM 확신도는 화면에 보이는 건 단위 칸(숨김·철 단위 제외) 중 prompt가 있는 추출 칸만 — 손글씨 규칙 칸(HW_RULES, 판독
-    확신도로 따로 봄)과 요약(llm_generate) 제외. 다른 표시 원천(예: 칸 검증 규칙)을 더할 때도 표시 키는 flag_key로 맞춘다."""
+    확신도로 따로 봄)과 요약(llm_generate)·문건 종류 칸(rule kind — 규칙과 합친 종류 확신도로 따로 봄, app/kinds.py) 제외.
+    다른 표시 원천(예: 칸 검증 규칙)을 더할 때도 표시 키는 flag_key로 맞춘다."""
     roles = {r: f["name"] for r in ROLES if (f := by_rule(schema, r))}
     role_of = {n: r for r, n in roles.items()}
     llm = {role_of.get(f["name"], "llm:" + f["name"]): f["name"] for f in schema["fields"]
-           if "prompt" in f and is_shown(f) and f.get("rule") not in HW_RULES and (f["method"] in LLM_METHODS or "rule" in f)}
+           if "prompt" in f and is_shown(f) and f.get("rule") not in HW_RULES | {KIND_RULE}
+           and (f["method"] in LLM_METHODS or "rule" in f)}
     by = {f["name"]: f for f in schema["fields"]}
     return Targets(roles, llm, {k: flag_key(by[n]) for k, n in {**roles, **llm}.items()})
 

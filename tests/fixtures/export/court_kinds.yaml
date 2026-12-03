@@ -1,0 +1,18 @@
+# 시험용 납품 양식 — tests/fixtures/schemas/court_kinds.yaml 칸 이름으로 (지어낸 양식, https://github.com/reddol18/docflow/issues/90)
+name: 가상 소송기록 종류 양식 (시험)
+sheets:
+  volumes:
+    title: 기록목록
+    columns:
+      - {name: 기록, source: vol, required: true}
+      - {name: 문건수, source: vol.docs, format: int}
+      - {name: 장수, source: vol.pages, format: int}
+  documents:
+    title: 문건목록
+    columns:
+      - {name: 사건번호, source: field.case_no}
+      - {name: 문건명, source: field.doc_name}
+      - {name: 문건종류, source: field.doc_kind, required: true}
+      - {name: 제출일자, source: field.filed_on, format: date}
+      - {name: 면수, source: field.page_count, format: int}
+      - {name: 예외사유, source: field.exception_reason}

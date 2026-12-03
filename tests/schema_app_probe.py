@@ -4,6 +4,10 @@ tests/test_schema_customers.py가 FIELD_SCHEMA·EXPORT_TEMPLATE을 준 새 프�
 
   python -I tests/schema_app_probe.py <작업 폴더> <결과 JSON> [수정 단계 JSON]
 
+수정 단계 JSON은 단계 목록, 또는 {"steps": [...], "pages": [...], "starts": [...], "ocr": {쪽: [줄...]}, "kind_llm": {쪽: 종류}}
+— 문건 종류 시험(https://github.com/reddol18/docflow/issues/90)이 쪽·문서 시작·첫 쪽 OCR 줄·LLM 종류 값을 지어 준다.
+스키마에 kinds가 있으면 GET /volumes/{vol}/kinds·/export/kinds.xlsx도 남긴다 (단계마다 /kinds도).
+
 LLM·OCR·DB는 부르지 않는다 (가짜로 바꿔 끼움). 값은 모두 지어낸 것.
 흐름: 철 실행(human) → 검토 대기 → GET /schema · /review/{vol} → POST /review/{vol}/json(고친 칸 하나) → 색인 끝
       → GET /volumes/{vol}/documents · /search · /export/check · /export.xlsx
@@ -27,6 +31,8 @@ VOL = "1234567-1999-0001"  # 기본 양식(aihub88)의 철 이름 규칙에 맞�
 PAGES = ["p-0001", "p-0002", "p-0003", "p-0004"]
 STARTS = {"p-0001", "p-0003", "p-0004"}
 FIX = "사람이 고친 가상 값"
+OCR = {}  # 쪽 → 지어낸 OCR 줄 (첫 줄은 쪽 이름 — 가짜 추출이 쪽 순번을 찾는다)
+KIND_LLM = {}  # 쪽 → 가짜 LLM 종류 값
 
 
 def fake_value(f, i):
@@ -48,14 +54,15 @@ def setup(tmp):
     (tmp / "pages" / VOL).mkdir(parents=True)
     for p in PAGES:
         (tmp / "pages" / VOL / f"{p}.jpg").write_bytes(b"x")
-    ocr.ocr_page = lambda path: {"lines": [path.stem], "items": []}
+    ocr.ocr_page = lambda path: {"lines": [path.stem, *OCR.get(path.stem, [])], "items": []}
     ocr.read_image = lambda path: np.zeros((100, 100, 3), np.uint8)
     layout.is_start = lambda d: (d["page"] in STARTS, {})
     layout.value_box = lambda items, k, ratio: ((0, 0, 10, 10), None)
     layout.fix_recipient = lambda d, v: (v, "")
     # LLM 확신도 0.5 → LLM 칸마다 검토 표시가 붙어 사람 검토에서 멈춘다
     llm.extract = lambda vol, lines, s=None: {
-        f["name"]: {"value": fake_value(f, PAGES.index(lines[0])), "confidence": 0.5}
+        f["name"]: {"value": KIND_LLM.get(lines[0], "") if f.get("rule") == "kind" else fake_value(f, PAGES.index(lines[0])),
+                    "confidence": 0.5}
         for f in fields.prompt_fields(s or fields.SCHEMA)}
     llm.read_cell = lambda vol, k, png: ("가상 12345-100" if k == "docno" else "99. 3. 10.", 0.99)
     llm.embed = lambda vol, texts, **k: [[0.0]] * len(texts)
@@ -109,7 +116,8 @@ def edit_steps(c, steps):
         out.append({"status": res.status_code, "saved": list(saved), "flags_saved": sorted(flagged),
                     "reflagged": res.json().get("reflagged"), "ids": ids,
                     "flags": [d["flags"] for d in docs], "fields": [d["fields"] for d in docs],
-                    "export_check": c.get("/export/check", params={"vol": VOL}).json()})
+                    "export_check": c.get("/export/check", params={"vol": VOL}).json(),
+                    **({"kinds": c.get(f"/volumes/{VOL}/kinds").json()} if fields.SCHEMA.get("kinds") else {})})
     return out
 
 
@@ -145,11 +153,25 @@ def run(tmp, out, steps=None):
     if x.status_code == 200:
         wb = load_workbook(io.BytesIO(x.content))
         r["xlsx"] = {ws.title: [list(row) for row in ws.iter_rows(values_only=True)] for ws in wb.worksheets}
+    r["kinds_status"] = c.get(f"/volumes/{VOL}/kinds").status_code
+    if r["kinds_status"] == 200:
+        r["kinds"] = c.get(f"/volumes/{VOL}/kinds").json()
     if steps:
         r["steps"] = edit_steps(c, steps)
+    k = c.get("/export/kinds.xlsx", params={"vol": VOL})
+    r["kinds_xlsx_status"] = k.status_code
+    if k.status_code == 200:
+        wb = load_workbook(io.BytesIO(k.content))
+        r["kinds_xlsx"] = {ws.title: [list(row) for row in ws.iter_rows(values_only=True)] for ws in wb.worksheets}
     out.write_text(json.dumps(r, ensure_ascii=False, default=str), encoding="utf-8")
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), Path(sys.argv[2]),
-        json.loads(Path(sys.argv[3]).read_text(encoding="utf-8")) if len(sys.argv) > 3 else None)
+    conf = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8")) if len(sys.argv) > 3 else None
+    if isinstance(conf, dict):  # 쪽·시작 쪽·OCR 줄·LLM 종류 값을 지어 주는 경우 (문건 종류 시험)
+        PAGES[:] = conf.get("pages", PAGES)
+        STARTS = set(conf.get("starts", STARTS))
+        OCR.update(conf.get("ocr", {}))
+        KIND_LLM.update(conf.get("kind_llm", {}))
+        conf = conf.get("steps")
+    run(Path(sys.argv[1]), Path(sys.argv[2]), conf)

@@ -180,7 +180,7 @@ def ungrounded(schema_fields, values, lines):
     문서에서 옮겨 적는 칸(GROUND_METHODS)만 본다 — 요약·키워드(llm_generate)나 통제어휘(vocab)는 글자가 OCR에 그대로 없는 게 정상"""
     out = []
     for f in schema_fields:
-        if f.get("method") not in GROUND_METHODS:
+        if f.get("method") not in GROUND_METHODS or f.get("rule") == "kind":  # 문건 종류는 옮겨 적는 값이 아니라 분류
             continue
         v = values.get(f["name"]) or ""
         if f.get("rule") == "docno" and v:

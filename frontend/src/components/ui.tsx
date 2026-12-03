@@ -1,11 +1,15 @@
+"use client";
+
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { STAGE_LABEL, type Stage } from "@/lib/api";
+import { useHasKinds } from "@/lib/docEditing";
 
 const VOLUME_TABS = [
   { key: "progress", label: "진행 단계", path: "" },
   { key: "documents", label: "결과·수정", path: "/documents" },
   { key: "inspection", label: "검사", path: "/inspection" },
+  { key: "kinds", label: "종류별 목록", path: "/kinds" }, // 스키마에 kinds가 있을 때만 (https://github.com/reddol18/docflow/issues/90)
 ] as const;
 
 // 철 화면의 탭 (진행 단계 · 결과·수정 · 검사 — https://github.com/reddol18/docflow/issues/66)
@@ -19,9 +23,10 @@ export function VolumeTabs({
   active: (typeof VOLUME_TABS)[number]["key"];
   reviewWaiting?: number | null;
 }) {
+  const hasKinds = useHasKinds();
   return (
     <nav className="flex gap-1 border-b border-slate-200 text-sm">
-      {VOLUME_TABS.map((t) => (
+      {VOLUME_TABS.filter((t) => t.key !== "kinds" || hasKinds || active === "kinds").map((t) => (
         <Link
           key={t.key}
           href={`/volumes/${encodeURIComponent(vol)}${t.path}`}

@@ -35,7 +35,7 @@ import cv2
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
-from app import cancel, errors, fields, flags, grounding, layout, line_crops, llm, ocr, store
+from app import cancel, errors, fields, flags, grounding, kinds, layout, line_crops, llm, ocr, store
 
 # 검토 표시 규칙은 app/flags.py. 환경변수 FLAG_CONFIG(JSON)로 기준값·추가 규칙을 덮어쓸 수 있다.
 # 예: FLAG_CONFIG='{"conf_date": 0.9, "rules": ["doc_head", "rec_part"]}'
@@ -52,7 +52,10 @@ HEAD_RATIOS = [0.40, 0.48, 0.56]  # 머리부가 쪽 위 몇 % 안에 있다고 
 # 칸 이름이 아니라 rule 이름으로 판단한다 — 기관 매핑이 칸 이름을 바꿔도 손글씨 칸·검토 표시가 그대로 돈다
 # (https://github.com/reddol18/docflow/issues/72). 검토 표시 규칙(app/flags.py)도 rule 이름으로 칸을 찾는다.
 SCHEMA = fields.SCHEMA
-RULES = ("docno", "serial", "date", "recipient", "pages")
+# kind = 문건 종류 (app/kinds.py classify — https://github.com/reddol18/docflow/issues/90)
+RULES = ("docno", "serial", "date", "recipient", "pages", "kind")  # 글자 그대로 (tests/test_synth_forms.py가 글자에서 읽는다)
+if fields.KIND_RULE not in RULES:
+    raise RuntimeError("graph.RULES에 fields.KIND_RULE이 없음")
 # 손글씨 칸을 찾아 읽어야 하는 규칙 → 그 규칙이 쓰는 잘라낸 칸 (layout.value_box 종류 = 잘라낸 파일 {doc_id}_{칸}.png
 # = 문서 hw 키). 일련번호는 문서번호 칸에서 나온다
 HW_CELLS = {"docno": "docno", "serial": "docno", "date": "date"}
@@ -300,6 +303,8 @@ def validate(s: VolState):
             fl.setdefault(k, []).extend(v)
         for k, v in ground_flags(d).items():  # 근거 없는 추출 값 — 확신도 사유('LLM')와 따로 붙인다
             fl.setdefault(k, []).extend(v)
+        for k, v in kinds.review_flags(d, SCHEMA).items():  # 확신도 낮은 종류 제안 (kinds 없는 스키마는 없음)
+            fl.setdefault(k, []).extend(v)
         d["flags"] = fl
     return {"docs": docs}
 
@@ -509,6 +514,11 @@ def merge(s: DocState):
     b = s["b"]
     rule_values, info = rule_values_of(b, s["hw"], s["recipient"], len(s["pages"]))
     from_b = info.pop("from_b")
+    # 문건 종류 제안: 규칙(첫 쪽 OCR) 먼저, 그다음 추출 호출에 함께 받은 LLM 값 — 새 호출 없음 (kinds 없는 스키마는 None)
+    kind = kinds.classify(SCHEMA, store.load_ocr(s["vol"], s["doc_id"])["lines"], b) if kinds.enabled(SCHEMA) else None
+    if kind is not None:
+        rule_values[fields.KIND_RULE] = kind["value"]
+        info["kind"] = kind
     final = fields.assemble(SCHEMA, b, rule_values)
     # 근거 없는 추출 값 표시는 그 LLM 값(일부라도)이 최종 칸 값에 실제로 들어간 칸만 (손글씨 판독·배치 규칙이 만든 값이면 화면에 안 감)
     ungrounded = from_b_flags(SCHEMA, b, final, s.get("ungrounded") or (), from_b, s["recipient_fix"])
