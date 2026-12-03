@@ -40,9 +40,6 @@ ENDPOINT_ENV = "TRACE_OTLP_ENDPOINT"
 EXPORT_TIMEOUT = 3.0  # 초 — 내보내기 스레드만 기다린다 (호출 경로는 기다리지 않음)
 
 # 내보낼 속성 허용 목록 (나머지는 모두 버린다)
-# 오류가 아닌 멈춤: 예산 한도(llm.BudgetExceeded, https://github.com/reddol18/docflow/issues/7)는 events에 'budget' 멈춤으로
-# 남으므로 span 상태도 ERROR로 두지 않는다 (예외 종류 이벤트만). 취소(app/cancel.Cancelled)는 BaseException이라 여기 오지 않음
-NOT_ERRORS = frozenset({"BudgetExceeded"})
 KEEP = frozenset({
     "openinference.span.kind", "llm.system", "llm.provider", "llm.model_name", "embedding.model_name",
     "llm.prompt_template.version", "llm.finish_reason",
@@ -153,7 +150,9 @@ def _meta(**kv):
 @contextmanager
 def span(name, vol=None, doc_id=None):
     """CHAIN span 하나 (그래프 노드·철 실행·질문). 안에서 부른 LLM 호출의 입력 문서 id로 vol·doc_id를 넘긴다.
-    예외는 종류만 남긴다 (메시지·스택은 원문이 섞일 수 있어 싣지 않는다)"""
+    예외는 종류만 남긴다 (메시지·스택은 원문이 섞일 수 있어 싣지 않는다). 예산 한도(llm.BudgetExceeded,
+    https://github.com/reddol18/docflow/issues/7)는 events에 'budget' 멈춤이라 상태를 ERROR로 두지 않는다.
+    취소(app/cancel.Cancelled)는 BaseException이라 여기 오지 않는다"""
     if not _state["on"]:
         yield
         return
@@ -167,7 +166,8 @@ def span(name, vol=None, doc_id=None):
                 yield
             except Exception as e:
                 sp.add_event("exception", {"exception.type": type(e).__name__})
-                if type(e).__name__ not in NOT_ERRORS:
+                from app.llm import BudgetExceeded  # 늦게 (app.llm이 이 모듈을 부른다)
+                if not isinstance(e, BudgetExceeded):
                     sp.set_status(Status(StatusCode.ERROR))
                 raise
     finally:

@@ -192,5 +192,5 @@ say "끝. 접속(root로 — kubeconfig 0600): sudo k3s kubectl -n docs port-for
 if [ "$PHOENIX_OK" = 1 ]; then
   say "    추적 화면(Phoenix): sudo k3s kubectl -n phoenix port-forward svc/phoenix 6006:6006 → http://127.0.0.1:6006"
 else
-  say "!! Phoenix는 준비되지 않음 (위 7/9 메시지) — 고친 뒤: KUBECTL='k3s kubectl' sh $B/scripts/phoenix_db.sh; k3s kubectl -n phoenix rollout restart deploy/phoenix"
+  say "!! Phoenix는 준비되지 않음 (위 7/9 메시지) — 고친 뒤: sudo KUBECTL='k3s kubectl' sh '$B/scripts/phoenix_db.sh' && sudo k3s kubectl -n phoenix rollout restart deploy/phoenix && sudo k3s kubectl -n phoenix rollout status deploy/phoenix"
 fi

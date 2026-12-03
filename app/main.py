@@ -693,8 +693,10 @@ def _edit_document(vol, doc_id, fields, user, source="edit"):
         # 임베딩은 저장 전에 (https://github.com/reddol18/docflow/issues/7): 예산 한도(BudgetExceeded → 503)·LLM 오류면
         # 아무것도 저장하지 않는다 — 값만 바뀌고 벡터가 낡은 채 남거나, 같은 값으로 다시 내도 차이가 없어 임베딩되지 않는 일이
         # 없게. 철 잠금을 쥔 채 부른다 (같은 철 다른 문서 수정은 그동안 기다린다, store.LOCK_WAIT)
-        with tracing.span("edit", vol, doc_id):  # 추적: 다시 하는 임베딩의 입력 문서 id (https://github.com/reddol18/docflow/issues/23)
-            vec = llm.embed(vol, [flow.doc_text(vol, d)]) if llm.enabled() else None
+        vec = None
+        if llm.enabled():  # 추적: 다시 하는 임베딩의 입력 문서 id (https://github.com/reddol18/docflow/issues/23)
+            with tracing.span(source, vol, doc_id), tracing.docs([doc_id]):
+                vec = llm.embed(vol, [flow.doc_text(vol, d)])
         G.update_state(cfg(vol), {"docs": [d, *others]}, as_node="index")
         # Postgres 쓰기도 철 잠금 안에서 — 잠금 밖에서 쓰면 그 사이 다른 문서를 고친 요청의 값·표시를 낡은 것으로 덮는다.
         # 다른 문서는 표시만 쓴다 (칸 값·검토 여부는 그 문서를 고치는 요청 몫). 둘은 한 트랜잭션(store.save_edit).
