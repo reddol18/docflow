@@ -141,6 +141,15 @@ def _offline_env():
     return out
 
 
+def test_offline_no_match_threshold_auto_on_api():
+    """폐쇄망 설치판 /search '없음' 하한 = auto (bge-m3 0.578, 2026-12-03 사용자 결정). /search는 API만 — 워커에는 없다"""
+    from app import retrieval
+    envs = _offline_env()
+    assert envs["docflow"]["SEARCH_NO_MATCH_THRESHOLD"] == "auto"
+    assert "SEARCH_NO_MATCH_THRESHOLD" not in envs["worker"]
+    assert retrieval.NO_MATCH_THRESHOLD[envs["docflow"]["EMBED_MODEL"]] == 0.578
+
+
 def test_repo_lock_covers_offline_models():
     """저장소 lock이 폐쇄망 설치판(k8s/offline)이 쓰는 모델 4가지(추출·답변·판독·임베딩)를 모두 싣고, 임베딩은 bge-m3 1024차원"""
     want = ml.parse(LOCK.read_text(encoding="utf-8"))

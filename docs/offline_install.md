@@ -11,6 +11,7 @@ https://github.com/reddol18/docflow/issues/81. 인터넷이 없는 현장에 묶
 | 추출·답변 | `qwen2.5:7b` | 〃 |
 | 손글씨 칸 | `qwen2.5vl:7b` | 〃 |
 | 임베딩 | `bge-m3`, `EMBED_DIM=1024` → Qdrant 모음 `documents_bge-m3_1024` | 〃, `app/store.py` `embed_config` |
+| '관련 문서 없음' | `SEARCH_NO_MATCH_THRESHOLD=auto` → bge-m3 0.578 (API만, https://github.com/reddol18/docflow/issues/160) | 〃, `app/retrieval.py` `NO_MATCH_THRESHOLD` |
 | 시간 제한 | `LLM_TIMEOUT_SECONDS=900` (GPU 없이 CPU) | 〃, `app/llm.py` `local_timeout` |
 | 로그인 | `AUTH_MODES=local` (Keycloak·OIDC 없음) | 〃 |
 | 바깥 송신 | `docflow-egress`의 공인 IP 443 규칙 삭제 → Ollama 11434만 | 〃 |
