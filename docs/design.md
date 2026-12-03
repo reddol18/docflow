@@ -773,6 +773,90 @@ $py = '..\work_synth\w47\promptfoo\.venv\Scripts\python.exe'
 
 비용: OpenAI 임베딩(합성만) 약 $0.033 (te3-small $0.004, te3-large $0.028), bge-m3 0원. 캐시로 다시 재기 0원.
 
+### 운영 임베딩 bge-m3 — 폐쇄망 설치판부터 (https://github.com/reddol18/docflow/issues/160, 2026-12-03 이 PC)
+
+**임베딩 서버 위치 (2026-12-03 사용자 결정):**
+- **폐쇄망 설치판(`k8s/offline`)의 Ollama(`llm` 네임스페이스, CPU)에서 bge-m3를 돌린다.** 그쪽부터 바꾼다.
+  설정은 https://github.com/reddol18/docflow/issues/81 에서 이미 넣었다: `EMBED_MODEL=bge-m3`, `EMBED_DIM=1024` → Qdrant 모음 `documents_bge-m3_1024`.
+  이번에 실제 차원을 확인했다(이 PC Ollama `/api/embed` 1024, `bert.embedding_length` 1024).
+- **맥 데모(colima)는 text-embedding-3-small 그대로 둔다.** 맥은 배포 시험용이라 모델을 돌리지 않는다. 맥의 예전 모음 `documents`는 건드리지 않았다.
+- GPU 실행 환경은 아직 없다. 생기면 같은 Ollama 매니페스트에 nvidia 런타임만 더한다(`k8s/offline/llm.yaml` 머리 주석).
+- 김해(AI Hub) 색인·'없음' 임계값은 이 PC 안에서만 잰다. 김해 자료는 이 PC 밖(OpenAI·런파드·맥)으로 보내지 않는다.
+
+**디스크·메모리 필요량:**
+
+| 항목 | 값 | 출처 |
+|---|---|---|
+| bge-m3 모델 파일 | 1,157,671,200 B (1.08 GiB, F16, 566.7M 매개변수) + 라이선스·설정 blob | `scripts/offline/ollama_models.lock`, Ollama `/api/tags` |
+| 묶음의 모델 tar (3개) | 11,810,017,280 B (qwen2.5:7b 4.36 GiB · qwen2.5vl:7b 5.56 GiB · bge-m3 1.08 GiB) | 묶음 `CONTENTS.txt` |
+| 설치 노드 `/var/lib/docflow/ollama` | 모델 tar와 같은 크기 (약 11 GiB) | `install.sh` 5단계 |
+| bge-m3 올린 메모리 | 1.21 GB (1,209,536,512 B, 문맥 4096) — 이 PC Ollama 0.13.2 GPU에 올린 값. CPU 설치판도 모델 크기만큼 RAM을 쓴다고 본다(CPU에서는 재지 않음) | `/api/ps` |
+| Ollama 파드 | 요청 12Gi · 한도 20Gi, `OLLAMA_MAX_LOADED_MODELS=3` — 세 모델 파일 합 약 11 GiB라 그대로 둔다 | `k8s/offline/llm.yaml` |
+| Qdrant 벡터 | 1024차원 float32 = 문서당 4 KiB (김해 450문서 약 1.8 MiB) | 셈 |
+
+**묶음 모델 목록·해시 고정 (#102 방식):** 묶음에 싣는 Ollama 모델 3개(manifest 3 + blob 13 = 16파일)를 `scripts/offline/ollama_models.lock`에 고정했다.
+`build_bundle.sh`는 묶기 전에 모델 폴더를, 묶은 뒤에 tar를 이 lock과 견주고 다르면 멈춘다(`scripts/offline/ollama_model_lock.py`).
+지금 있는 묶음(`F:\docflow81\bundle\docflow-offline-0ca031244af9`, 2026-11-22 빌드)의 모델 tar를 lock과 견주니 모델 3개·파일 16개가 그대로였다(`check-tar`, 113초).
+bge-m3는 그 묶음에 이미 있으므로 **모델 때문에 묶음을 다시 만들 필요는 없다.** 스크립트·문서만 바뀌어 `build_bundle.sh --refresh`로 갱신할 수 있다
+(lock이 새로 생긴 경우 `--refresh`가 있는 tar를 lock과 견준 뒤에만 받는다).
+
+**김해 7철 다시 색인 (이 PC만, `eval/gimhae_local.py`):** 운영 함수를 이 PC 프로세스 안에서 불렀다. `store.embed_config`(bge-m3, 1024) → 모음 `documents_bge-m3_1024`,
+`store.ensure_collection`(메타데이터 `embed_model: bge-m3`·`embed_dim: 1024`), 문서 글 `graph.doc_text`, 임베딩 `llm.embed`(`LLM_PROVIDER=local`, 이 PC Ollama 루프백),
+점 넣기 `store.upsert_vectors`. Qdrant는 이 PC 파일(qdrant-client 로컬 모드, 결과 폴더 안)이다. 순위는 운영 `/search` 설정(`retrieval.SEARCH`)이고, 벡터 후보는 그 모음에서 `store.vector_search`로 가져온다.
+- **문서 수:** PoC 결과 450문서(7철) = 모음 점 450, 철별 수도 모두 일치. 색인 76~258초(이 PC GTX TITAN X, 같은 Ollama를 다른 일이 함께 쓴 정도에 따라 다름), 질의 64개 임베딩 2~6초.
+- **검색 동작:** 같은 문서의 Qdrant 유사도와 메모리 코사인 차이는 최대 9e-16이다. 순서가 다른 질의 10개(상위 10 묶음이 다른 것 8개)는 모두 같은 점수(동점, 차이 1e-6 이하)끼리 자리만 바뀐 것이다(동점 아닌 자리 바뀜 0건). 지표는 Qdrant 순위로 낸다.
+- **옛 모음:** 이 PC에는 옛 모음이 없다(새로 만든 로컬 Qdrant). 맥 데모의 `documents`(te3-small)는 맥 규칙대로 그대로 둔다.
+
+김해 실제 질의 64개(`eval/data/search_queries.jsonl`, 답 있음 54·답 없음 10) — bge-m3, R@5 / MRR, 근거 모두 상위 5 (정답 doc_id 중 PoC 결과에 없는 2건은 셀 수 없어 뺐다):
+
+| 유형 | n | 벡터만 | 낱말만 | 예전 /search (RRF) | **지금 /search** | 지금 근거 모두 상위 5 |
+|---|---|---|---|---|---|---|
+| 답 있음 전체 | 54 | 0.704 / 0.746 | 0.767 / 0.799 | 0.785 / 0.804 | **0.931 / 0.97** | 28/54 |
+| 정확 조회 | 12 | 0.083 / 0.036 | 1.0 / 0.958 | 0.333 / 0.247 | **1.0 / 1.0** | 12/12 |
+| 주제 | 28 | 0.865 / 0.946 | 0.904 / 0.952 | 0.907 / 0.968 | 0.902 / 0.965 | 9/28 |
+| 바꿔 말하기 | 6 | 0.833 / 0.889 | 0.683 / 0.833 | 0.867 / 0.889 | 0.867 / 0.889 | 3/6 |
+| 조건(연도 칸) | 8 | 0.975 / 1.0 | 0.0 / 0.0 | 0.975 / 1.0 | 0.975 / 1.0 | 4/8 |
+
+- 참고(같은 질의, te3-small, 2026-11-06 첫 기준값 — 순위 코드가 그때 것이라 그대로 견주지는 않는다): RRF 전체 0.811 / 0.837, 정확 조회 0.417 / 0.348, 바꿔 말하기 0.750 / 0.917.
+  김해는 OpenAI로 다시 임베딩하지 않으므로(2026-11-18 정책) te3-small의 지금 순위 규칙 값은 없다.
+- 주제 질의는 정답이 많아(최대 39건) 근거 모두 상위 5는 원래 낮다.
+
+**'없음' 임계값 — 김해 실제 질의 (벡터 1위 유사도 < t 이면 '없음', 문서번호가 맞은 질의는 빼고):**
+
+| 잘못 '없음' 허용 | 고른 임계값 | 답 없음 맞힘 /10 | 잘못 '없음' /54 | 잘못 '없음' 유형 | 하나 빼고 고르기 (맞힘 · 잘못) |
+|---|---|---|---|---|---|
+| 0 | 0.501 | 2 | 0 | - | 2 · 1 |
+| 1 | 0.598 | 9 | 1 | 바꿔 말하기 | 9 · 2 |
+| 2 | 0.615 | 10 | 2 | 바꿔 말하기·조건 | 10 · 3 |
+| (고정) 0.578 = 지금 `retrieval.NO_MATCH_THRESHOLD["bge-m3"]` | 0.578 | 9 | 1 | 바꿔 말하기 | - |
+
+1위 유사도: 답 있음 0.466~0.786 (중앙 0.682), 답 없음 0.458~0.613 (중앙 0.551) — 겹치는 구간이 있어 잘못 '없음' 0으로는 2/10만 잡는다.
+합성(A+B 62질의)에서 0.578은 9/12·잘못 0(하나 빼고 9/12·잘못 1)이었다. 같은 값이 김해에서 9/10·잘못 1이다.
+**제안: 운영 값 `SEARCH_NO_MATCH_THRESHOLD=auto`(bge-m3 0.578).** 두 세트 모두 #61 합격 기준(답 없음 ≥ 3/4, 잘못 '없음' ≤ 2)을 넘는다.
+잘못 '없음'이 되는 1건은 바꿔 말하기 질의(1위 유사도 0.501 — 답 있는 질의 중 가장 낮음)다. 그때도 화면은 '관련 문서 없음 — … 낱말을 바꿔 다시 찾아 보세요' 문구를 보여 준다(`frontend/src/app/search/page.tsx`). 결정은 사용자 몫이라 설정은 바꾸지 않았다(`k8s/offline`에 `SEARCH_NO_MATCH_THRESHOLD` 없음 = 끔).
+
+**#61 합성 표 (A·B) — bge-m3 운영 설정으로 다시 잼** (`eval/search_synth.py --model bge-m3 --compose current --cache-only --max-usd 0`, 운영 설정 `year_kw0.5`, 캐시만이라 새 임베딩 0·0원):
+
+| 기준 (11-24 결정) | te3-small (위 표) | **bge-m3** | 판정 |
+|---|---|---|---|
+| A 답 있는 32건 근거 모두 상위 5 ≥ 24 | 28 | **30** | 통과 |
+| 문서번호 질의 MRR 1.0 (A 12건, B 정확 조회 3건) | 1.0 · 1.0 | 1.0 · 1.0 | 통과 |
+| B 주제·바꿔 말하기·조건 R@5 안 떨어짐 | 1.0 / 0.65 / 1.0 | 1.0 / **1.0** / 1.0 | 통과 |
+| '없음' 답 없음 12건 중 ≥ 9, 잘못 '없음' ≤ 2 | 2, 잘못 0 (미달) | **9, 잘못 0** (임계값 0.578, 하나 빼고 9·잘못 1) | 통과 |
+
+- A 지금 /search 답 있음 전체 R@5 0.958 · MRR 0.895 (te3-small 0.917 · 0.814). B 지금 /search 1.0 · 1.0 (te3-small 0.9 · 0.935).
+- 결과 파일: `work_synth/w48_21/work/search_eval/A160_bge-m3_current.json`, `work_synth/w47/search_eval/B160_bge-m3_current.json`. 김해: `work/search_eval/gimhae_bge-m3.json`(저장소 밖, 문서 글 없음).
+
+재현 (doc_platform 폴더):
+```powershell
+# 김해 (이 PC Ollama에 bge-m3가 있어야 함, 받기 없음)
+uv run --quiet --no-project --with-requirements requirements-test.txt python -I -X utf8 eval/gimhae_local.py --base-url http://127.0.0.1:11434/v1 --work ..\work
+# 합성 A·B, 그리고 둘을 합친 임계값
+uv run --quiet --no-project --with-requirements requirements-test.txt python -I -X utf8 eval/search_synth.py --work ..\work_synth\w48_21\work --queries eval/data/synth_answer_queries.jsonl --model bge-m3 --cache-only --max-usd 0 --label A160_bge-m3_current
+uv run --quiet --no-project --with-requirements requirements-test.txt python -I -X utf8 eval/search_synth.py --work ..\work_synth\w47 --queries eval/data/synth_search_queries.jsonl --model bge-m3 --cache-only --max-usd 0 --label B160_bge-m3_current
+uv run --quiet --no-project --with-requirements requirements-test.txt python -I -X utf8 eval/search_synth.py --pool ..\work_synth\w48_21\work\search_eval\A160_bge-m3_current.json ..\work_synth\w47\search_eval\B160_bge-m3_current.json
+```
+
 ### 검사 표본이 '표시 없이 틀린 문서'를 얼마나 잡나 (`eval/inspection_capture.py`, 2026-11-06)
 https://github.com/reddol18/docflow/issues/10 — 측정만, 합격 기준 없음. 김해 7개 철 PoC 결과(`work/platform/*.json`)를 확정 정답으로 채점(`eval/score.py`와 같은 규칙).
 표본 수 n = ceil(b×p), 기대 포착 = w×n/b, P(≥1) = 1건 이상 잡을 확률(비복원 추출).
