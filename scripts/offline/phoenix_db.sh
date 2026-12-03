@@ -14,6 +14,9 @@
 set -eu
 K=${KUBECTL:-kubectl}
 say() { printf '[phoenix_db] %s\n' "$*"; }
+# 맥 kubectl은 1.15라 '--dry-run=client'가 없다(scripts/mac/kube_put.sh와 같은 확인) → 되는 쪽을 고른다. k3s kubectl은 client.
+DRY=--dry-run=client
+$K create configmap dry-run-probe --from-literal=a=b $DRY -o name >/dev/null 2>&1 </dev/null || DRY=--dry-run
 
 $K get namespace phoenix >/dev/null 2>&1 || { $K create namespace phoenix >/dev/null; say "namespace phoenix 만듦"; }
 
@@ -28,7 +31,7 @@ fi
 tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
 $K -n docs get configmap docflow-ca -o jsonpath='{.data.ca\.crt}' > "$tmp"
 [ -s "$tmp" ] || { echo "docs/docflow-ca에 ca.crt가 없음 — 멈춤" >&2; exit 1; }
-$K -n phoenix create configmap docflow-ca --from-file=ca.crt="$tmp" --dry-run=client -o yaml | $K apply -f - >/dev/null
+$K -n phoenix create configmap docflow-ca --from-file=ca.crt="$tmp" $DRY -o yaml | $K apply -f - >/dev/null
 say "configmap phoenix/docflow-ca: docs와 같게"
 
 # base64 풀기: 맥 옛 판은 -D, GNU는 -d

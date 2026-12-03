@@ -220,3 +220,43 @@ def test_phoenix_in_offline_bundle():
     inst = (ROOT / "scripts/offline/install.sh").read_text(encoding="utf-8")
     assert 'sh "$B/scripts/phoenix_db.sh"' in inst and "-n phoenix rollout status deploy/phoenix" in inst
     assert "|| { PHOENIX_OK=0;" in inst  # Phoenix 실패가 설치(첫 관리자)를 멈추지 않는다
+
+
+# 가짜 kubectl — phoenix_db.sh가 부르는 것만. OLD=1이면 맥의 1.15처럼 '--dry-run=client'를 거절한다
+FAKE_KUBECTL_PHX = r"""#!/bin/sh
+echo "$*" >> "$FAKE/calls"
+case " $* " in *" --dry-run=client "*) [ "$OLD" = 1 ] && { echo 'error: invalid argument "client" for "--dry-run" flag' >&2; exit 1; } ;; esac
+case "$*" in
+  "get namespace phoenix"|"-n phoenix get secret phoenix-pg") exit 0 ;;
+  "-n docs get configmap docflow-ca -o jsonpath="*) echo "FAKE-CA" ;;
+  "create configmap dry-run-probe "*) echo "configmap/dry-run-probe" ;;
+  "-n phoenix create configmap docflow-ca "*) echo "kind: ConfigMap" ;;
+  "apply -f -") cat > "$FAKE/applied" ;;
+  "-n phoenix get secret phoenix-pg -o jsonpath="*) printf 'YWJjMTIz' ;;
+  "-n docs exec "*) cat > /dev/null ;;
+  *) echo "fake kubectl: 모르는 명령: $*" >&2; exit 2 ;;
+esac
+"""
+
+
+@pytest.mark.parametrize("old,dry", [("1", "--dry-run"), ("0", "--dry-run=client")])
+def test_phoenix_db_dry_run_flag_fits_kubectl(old, dry):
+    """맥 kubectl 1.15는 '--dry-run=client'를 거절한다 → phoenix_db.sh가 되는 쪽을 골라 ConfigMap docflow-ca를 넣는다
+    (2026-12-03 맥 배포가 이 줄에서 멈춤, https://github.com/reddol18/docflow/issues/23)"""
+    from test_disk_check import RUNNER, run_code
+    if RUNNER is None:
+        pytest.skip("sh도 WSL도 없음")
+    code = (
+        'B=$(mktemp -d); mkdir -p "$B/bin" "$B/state"; export FAKE="$B/state" OLD=' + old + ';'
+        " cat > \"$B/bin/kubectl\" <<'EOF'\n" + FAKE_KUBECTL_PHX + "EOF\n"
+        'chmod +x "$B/bin/kubectl"; tr -d "\\r" < scripts/offline/phoenix_db.sh > "$B/phoenix_db.sh";'
+        ' PATH="$B/bin:$PATH" sh "$B/phoenix_db.sh"; echo "rc=$?"; echo "--calls"; cat "$FAKE/calls";'
+        ' echo "--applied"; cat "$FAKE/applied" 2>/dev/null; rm -rf "$B"'
+    )
+    _, out = run_code(code)
+    assert "rc=0" in out, out
+    calls = out.split("--calls", 1)[1].split("--applied", 1)[0].splitlines()
+    cm = [c for c in calls if c.startswith("-n phoenix create configmap docflow-ca ")]
+    assert len(cm) == 1 and cm[0].split()[-3:] == [dry, "-o", "yaml"], calls
+    assert "kind: ConfigMap" in out.split("--applied", 1)[1]
+    assert any(c.startswith("-n docs exec -i deploy/postgres ") for c in calls)
