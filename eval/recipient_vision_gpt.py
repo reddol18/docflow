@@ -60,7 +60,8 @@ def targets(work, bundles, vols):
             if p not in gt or not gt[p]["recipient"].strip():
                 continue
             img = Path(bundles) / vol / f"{p}.jpg"
-            if not p.startswith(cc.SYNTH_PREFIX) or not img.is_file():
+            inside = img.resolve().is_relative_to((Path(bundles) / vol).resolve())  # doc_id가 철 폴더 밖을 가리키지 않게
+            if not p.startswith(f"{vol}-") or not inside or not img.is_file():
                 raise SystemExit(f"합성 철 폴더에 쪽 이미지가 없다: {img}")
             out.append((vol, p, cc.page_ocr(work, vol, p), doc, img, gt[p]))
     return out
@@ -147,12 +148,12 @@ def main(argv=None):
     if a.dry_run:
         return 0
     client = fv.make_client(fv.openai_key())
-    out.mkdir(parents=True, exist_ok=True)
+    out = cc.out_dir(out.parent, out.name)  # 저장소 밖·드라이브 디스크 여유 확인 뒤 만든다
     dest = out / f"recipient_gpt_{a.label}.json"
     rows, spent = [], 0.0
     try:
         for ((vol, p, d, _doc, _img, g), variant, msgs), est in zip(jobs, ests, strict=True):
-            if spent + est > a.max_usd:
+            if spent + est * (fv.MAX_RETRIES + 1) > a.max_usd:  # 실패하면 상한 × 시도 수로 세므로 그만큼 남아야 부른다
                 print(f"누적 ${spent:.4f} — 다음 호출이 상한을 넘을 수 있어 멈춘다", file=sys.stderr)
                 break
             t0, err, raw = time.time(), "", ""
