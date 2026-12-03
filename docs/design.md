@@ -319,6 +319,7 @@ https://github.com/reddol18/docflow/issues/139#issuecomment-7209367228).
 - **재현:** `.\eval\promptfoo\run.ps1 -Local -LocalModel qwen2.5:7b -BaselineFrom ..\work\promptfoo\results_full_20261107.json` (실제),
   `.\eval\promptfoo\run.ps1 -Work ..\work_synth\w47 -Local -LocalModel qwen2.5:7b -BaselineFrom ..\work_synth\w47\promptfoo\results_gpt41mini.json` (합성).
   결과는 저장소 밖 `work/promptfoo/c139_qwen2_5_7b_*`, `work_synth/w47/promptfoo/` (gate.md).
+  이 두 기준 파일은 #165 전 지시문이라 지금 하네스에서는 거부된다 — 합성은 `results_gpt41mini_c165.json`으로 (아래 절).
 
 ### 모델 비교 하네스 기준선 — current 판을 운영 추출 메시지로 (https://github.com/reddol18/docflow/issues/165, 2026-12-03 이 PC)
 https://github.com/reddol18/docflow/pull/130 에서 운영 추출 메시지에 입력 경계(`EXTRACT_BOUNDARY`)와 `<ocr-꼬리>` 구분자가 들어갔는데,
@@ -328,9 +329,24 @@ https://github.com/reddol18/docflow/pull/130 에서 운영 추출 메시지에 �
 
 **비교가 끊긴다:** 2026-12-03 전에 만든 `current` 결과(위 11-07·11-21·11-27 표, `results_full_20261107.json`·`results_gpt41mini.json` 등)는
 모델에 간 지시문이 지금과 달라 지금 결과와 같은 줄에서 비교하지 않는다. `gate.py --baseline-results`(`run.ps1 -BaselineFrom`)도
-지시문이 다른 기준 파일을 거부한다(종료 코드 2, "지시문이 기준과 N건 다르다"). 이전 기준 파일로는 더 이상 판정할 수 없고,
-지금 `current`로 기준 모델(gpt-4.1-mini)을 다시 부른 기준 파일이 필요하다 — 이번에는 외부 호출 0으로 정해 만들지 않았다(합성 철이면 약 $0.024).
+지시문이 다른 기준 파일을 거부한다(종료 코드 2, "지시문이 기준과 N건 다르다"). 이전 기준 파일로는 더 이상 판정할 수 없다.
 꼬리는 호출마다 무작위라 `gate.py`는 지시문을 비교할 때 `<ocr-16진 8자리>` 꼬리만 지우고 본다 (새 기준 파일끼리는 비교된다).
+
+**새 기준 파일 (합성 철만, #165 후속 2026-12-03):** 지금 `current`로 기준 모델 gpt-4.1-mini를 합성 w47 10철(49문서)에만 다시 불렀다 — AI Hub 자료는 OpenAI로 보내지 않는다.
+`.\eval\promptfoo\run.ps1 -Work ..\work_synth\w47 -Providers '^gpt-4\.1-mini$' -Prompts '^current$'` (OpenAI 약 $0.030 = 건당 $0.00061 × 49, 토큰 60,049, 58초).
+결과 `work_synth/w47/promptfoo/results_gpt41mini_c165.json` (gate `gate_gpt41mini_c165.md`) — 앞으로 합성 `-BaselineFrom`은 이 파일을 쓴다.
+실제 AI Hub 철의 OpenAI 기준 파일은 만들 수 없다(데이터 정책) — 실제 철 비교는 같은 날 같은 지시문으로 잰 로컬 모델끼리만.
+
+| gpt-4.1-mini (합성 w47, 정답 50건) | 문서번호 | 시행일자 | 수신 | 제목 | 일련번호 표시 재현율 | 일자 표시 재현율 | 표시 없이 틀림 | 읽기 실패 | 건당 비용 | 지연 평균 / p95 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 이전 current (11-21 응답, 11-27 채점 코드) | 86.0% | 88.0% | 92.0% | 90.0% | 20.0% | 16.7% | 6.0% | 0 | $0.00048 | 2.2s / 3.3s |
+| 새 current (12-03) | 86.0% | 86.0% | 88.0% | 90.0% | 20.0% | 14.3% | 12.0% | 0 | $0.00061 | 1.8s / 2.1s |
+
+- 운영 모델도 입력 경계를 붙인 뒤 합성에서 시행일자 −2%p(1건)·수신 −4%p(2건)·표시 없이 틀림 +6%p(3건), 건당 비용 +27%(입력이 경계 문구만큼 늘어남).
+  qwen2.5:7b의 합성 결과와 같은 방향이다. 표본 50건이라 몇 건 차이다.
+- **판정 확인:** `gate.py <새 qwen2.5:7b 결과> --baseline-results results_gpt41mini_c165.json`(= `run.ps1 -BaselineFrom`)이 다시 판정한다 — qwen2.5:7b는
+  표시 없이 틀림 12.0% → 16.0%, 시행일자 86 → 56%, 수신 88 → 70%, 제목 90 → 82%로 실패(종료 코드 1). 같은 결과에 이전 `results_gpt41mini.json`을 주면
+  "지시문이 기준과 49건 다르다"로 거부(종료 코드 2).
 
 같은 모델(이 PC Ollama `qwen2.5:7b`, 0.13.2, 동시 1)·같은 채점 코드로 지시문만 바꿔 다시 쟀다. 옛 결과를 지금 채점 코드로 다시 채점해도
 옛 값 그대로(합성 86/60/78/84)라 차이는 지시문 때문이다. 외부 호출 0.
@@ -346,7 +362,7 @@ https://github.com/reddol18/docflow/pull/130 에서 운영 추출 메시지에 �
   실제의 텍스트 추출(B)만: 이전 31.1/54.9/41.5/59.8% → 새 33.5/53.7/41.5/72.0% (문서번호/시행일자/수신/제목).
 - **읽기:** 두 입력에서 방향이 갈린다. 실제 철은 제목 +12.2%p(20건)·읽기 실패 2 → 0으로 좋아졌고, 나머지 칸·표시 없이 틀림은 같다
   (일자 표시 재현율 −2.8%p, B 시행일자 −1.2%p는 1~2건). 합성 철은 시행일자 −4%p(2건)·수신 −8%p(4건)·제목 −2%p(1건)·표시 없이 틀림 +6%p(3건)로 나빠졌다
-  — 표본 50건이라 몇 건 차이다. 운영 모델(gpt-4.1-mini)에 같은 영향이 있는지는 새 기준 파일을 만들어야 안다.
+  — 표본 50건이라 몇 건 차이다. 운영 모델(gpt-4.1-mini)의 합성 결과도 같은 방향이다(위 새 기준 파일 표).
 - 실제 철은 이 PC 안에서만 돌렸다(AI Hub 자료는 외부로 보내지 않음). 실제 450문서 76분, 합성 49문서 10분.
 - **p95 < 평균:** 11-27 행과 같은 까닭이다 — 가장 긴 한 건(첫 모델 올리기)이 p95 위에 있어 평균만 끌어올린다.
 - **재현:** `.\eval\promptfoo\run.ps1 -Work ..\work_synth\w47 -Local -LocalModel qwen2.5:7b -Providers '^local-ollama$' -Prompts '^current$'`
