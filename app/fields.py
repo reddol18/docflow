@@ -77,6 +77,7 @@ KIND_KEYS = {"name", "description", "match", "list"}
 KINDS_MAX = 50  # 종류 수 상한
 KIND_MATCH_MAX = 20  # 종류 하나의 규칙 정규식 수 상한
 KIND_NAME_MAX = 50
+KIND_DESC_MAX = 200
 ORDER_PATTERN = "[0-9]{1,4}"  # 순서 칸에 저절로 붙는 형식 규칙
 
 
@@ -286,6 +287,8 @@ def _kinds(s, by):
         it["name"] = it["name"].strip()
         if len(it["name"]) > KIND_NAME_MAX or CONTROL_CHARS.search(it["name"]):
             raise SchemaError(f"{where}: name은 {KIND_NAME_MAX}자까지, 제어 문자 없이")
+        if len(it["description"]) > KIND_DESC_MAX:  # 추출 지시문에 들어간다 — 문서마다 입력 토큰
+            raise SchemaError(f"{where}: description은 {KIND_DESC_MAX}자까지")
         names.append(it["name"])
         m = it.setdefault("match", [])
         if not isinstance(m, list) or len(m) > KIND_MATCH_MAX:

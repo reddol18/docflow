@@ -85,7 +85,9 @@ def review_flags(d, schema):
     kind = (d.get("info") or {}).get("kind")
     if not k or not isinstance(kind, dict):
         return {}
-    if float(kind.get("confidence") or 0) < k["confidence_min"]:
+    # 규칙 근거 없이 LLM이 고른 종류는 확신도와 상관없이 사람이 본다 — 확신도는 LLM이 스스로 낸 값이라 문서에 심은 글로
+    # 높일 수 있고, 종류 칸은 OCR 근거 확인 밖이다 (보안 리뷰 LLM01, https://github.com/reddol18/docflow/pull/197)
+    if kind.get("source") == "llm" or float(kind.get("confidence") or 0) < k["confidence_min"]:
         return {fields.flag_key(kind_field(schema)): [FLAG]}
     return {}
 

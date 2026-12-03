@@ -263,6 +263,25 @@ def test_classify_edge_cases(schema):
     # LLM 확신도가 이상한 값이어도 0~1로
     assert c(schema, [], {"doc_kind": {"value": "첨부서류", "confidence": 7}})["confidence"] == 1.0
     assert c(schema, [], {"doc_kind": {"value": "첨부서류", "confidence": "x"}})["confidence"] == 0.0
+    # 종류 목록 밖 LLM 값은 버린다 (확신도가 높아도)
+    assert c(schema, [], {"doc_kind": {"value": "없는종류", "confidence": 1.0}}) == {
+        "value": "", "confidence": 0.0, "source": "none", "matched": []}
+
+
+def test_llm_only_kind_always_flagged(schema):
+    """규칙 근거 없이 LLM이 고른 종류는 확신도가 높아도 '종류 확인' — 문서에 심은 글로 확신도를 올려 표시 없이 다른 목록으로
+    옮기지 못하게 (보안 리뷰 LLM01). 규칙 한 종류(1.0)는 표시 없음"""
+    llm = kinds.classify(schema, ["가상 메모"], {"doc_kind": {"value": "증거서류", "confidence": 1.0}})
+    assert llm["source"] == "llm" and kinds.review_flags({"info": {"kind": llm}}, schema) == {"doc_kind": [kinds.FLAG]}
+    rule = kinds.classify(schema, ["갑 제1호증"], {})
+    assert kinds.review_flags({"info": {"kind": rule}}, schema) == {}
+
+
+def test_kind_description_length_capped():
+    raw = _raw()
+    raw["kinds"]["items"][0]["description"] = "가" * (fields.KIND_DESC_MAX + 1)
+    with pytest.raises(fields.SchemaError, match="description은"):
+        _parse(raw)
 
 
 def test_xlsx_sheet_values_are_strings(schema):
@@ -271,4 +290,4 @@ def test_xlsx_sheet_values_are_strings(schema):
     docs = [_doc("a", ["a"], doc_kind="증거서류", exception_reason="=1+1", doc_name="=HYPERLINK(\"x\")")]
     body = export.to_xlsx(kinds.sheets(schema, lists, [("v", ["a"], docs)]))
     ws = load_workbook(io.BytesIO(body))["제외 목록"]
-    assert ws["F2"].value == "=1+1" and ws["F2"].data_type == "s"
+    assert ws["F2"].value == "=1+1" and ws["F2"].data_type == "s" and ws["F2"].quotePrefix

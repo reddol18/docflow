@@ -51,8 +51,10 @@ export default function KindsPage({ params }: { params: Promise<{ vol: string }>
     try {
       for (const x of steps) await api.editDocument(vol, x.doc, { [x.field]: x.value });
       setNote(msg);
+      return true;
     } catch (e) {
       setNote(`실패: ${errMsg(e)}`);
+      return false;
     } finally {
       setBusy(false);
       setTick((n) => n + 1);
@@ -77,8 +79,9 @@ export default function KindsPage({ params }: { params: Promise<{ vol: string }>
   const exclude = (docId: string) => {
     const r = (reasons[docId] ?? "").trim();
     if (!k?.exclude_field || !r) return;
-    void save([{ doc: docId, field: k.exclude_field, value: r }], `${docId} 목록에서 제외`).then(() =>
-      setReasons((p) => ({ ...p, [docId]: "" })),
+    // 실패하면 적은 사유를 그대로 둔다 (다시 누를 수 있게)
+    void save([{ doc: docId, field: k.exclude_field, value: r }], `${docId} 목록에서 제외`).then(
+      (ok) => ok && setReasons((p) => ({ ...p, [docId]: "" })),
     );
   };
 

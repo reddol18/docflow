@@ -210,7 +210,8 @@ def test_csrf():
 
 ADMIN_ROUTES = {("POST", "/volumes/{vol}/pages"), ("POST", "/volumes/{vol}/run"), ("POST", "/volumes/{vol}/resume"),
                 ("GET", "/export.xlsx"), ("DELETE", "/volumes/{vol}"),  # 납품 출력·일괄 삭제 (https://github.com/reddol18/docflow/issues/12)
-                ("GET", "/export/errors.xlsx")}  # 검수 오류목록 (https://github.com/reddol18/docflow/issues/88)
+                ("GET", "/export/errors.xlsx"),  # 검수 오류목록 (https://github.com/reddol18/docflow/issues/88)
+                ("GET", "/export/kinds.xlsx")}  # 종류별 목록 (https://github.com/reddol18/docflow/issues/90)
 
 
 def _roles(dependant):
