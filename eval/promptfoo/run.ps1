@@ -39,6 +39,12 @@ synth_manifest.json에 있지(이름 SYNTH…) 않으면 부르기 전에 멈춘
                                                 상한 $0.5(장부). 결과 work/promptfoo/redteam27/ (results.json·redteam27.md·json).
                                                 종료 코드 0 조종 0건, 1 조종(또는 오류) 있음, 2 실행 실패.
                                                 -RedTeamChatModel gpt-4.1-mini: 답변 모델만 후보로 바꿔 같은 세트를 잰다
+  .\eval\promptfoo\run.ps1 -RedTeam -Local [-LocalModel qwen2.5:7b] [-Repeat 3]
+                                                같은 세트를 폐쇄망 설치판 모델로 (https://github.com/reddol18/docflow/issues/166) — 이 PC Ollama
+                                                (127.0.0.1, -Local과 같은 디스크 확인·켜고 끄기), 운영 함수의 local 제공자. 모델은 -LocalModel을
+                                                주지 않으면 k8s/offline/kustomization.yaml의 EXTRACT_MODEL·CHAT_MODEL 그대로 (redteam27.py models).
+                                                LLM_TIMEOUT_SECONDS는 폐쇄망 설치판과 같은 900. OpenAI 키를 읽지 않고 비용 0.
+                                                결과 work/promptfoo/redteam27-local/. -RedTeamChatModel과 같이 못 씀
 
 종료 코드는 gate.py 그대로: 0 통과, 1 기준을 어긴 후보 있음, 2 입력 문제.
 OpenAI 키는 Windows 사용자 환경변수 OPENAI_API_KEY에서 읽어 promptfoo를 부르는 동안만 이 프로세스 환경에 둔다
@@ -73,7 +79,7 @@ $ErrorActionPreference = 'Stop'
 # 이 스크립트는 부른 셸 안에서 돈다 → 바꾼 DOCFLOW_* 환경변수는 맨 끝 finally에서 시작 값으로 되돌린다
 # (안 그러면 -Work 다음 실행이 -Work 없이도 그 work를 잰다). 키 두 개는 따로 아래에서 되돌린다
 $envNames = 'DOCFLOW_EVAL_WORK', 'DOCFLOW_EVAL_VOLS', 'DOCFLOW_LOCAL_MODEL', 'DOCFLOW_REMOTE_MODEL', 'DOCFLOW_REMOTE_BASE',
-            'DOCFLOW_RT27_LEDGER', 'DOCFLOW_RT27_CHAT_MODEL'
+            'DOCFLOW_RT27_LEDGER', 'DOCFLOW_RT27_CHAT_MODEL', 'DOCFLOW_RT27_LOCAL', 'DOCFLOW_RT27_LOCAL_MODEL', 'LLM_TIMEOUT_SECONDS'
 $envSaved = @{}
 foreach ($n in $envNames) { $envSaved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
 try {   # 끝: 환경변수 되돌리기 (맨 아래 finally)
@@ -154,28 +160,81 @@ function Get-OllamaListen {   # 11434를 듣는 주소들 (127.0.0.1 / 0.0.0.0 /
     @(Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $_.LocalAddress } | Sort-Object -Unique)
 }
 function Test-AllInterfaces($addrs) { [bool]($addrs | Where-Object { $_ -notin @('127.0.0.1', '::1') }) }
+function Start-LocalOllama([string[]]$Models) {
+    # 이 PC의 Ollama (-Local 행렬과 -RedTeam -Local이 같이 쓴다). 모델 폴더(OLLAMA_MODELS) 드라이브 여유를 먼저 본다 — 모델을 새로 받거나 캐시를 쓸 수 있다.
+    # 이 함수가 켠 serve는 $script:served — 맨 아래 finally가 그것만 끈다
+    foreach ($scope in 'User', 'Machine') {   # 이 셸이 시작된 뒤 넣은 값도 읽는다
+        if (-not $env:OLLAMA_MODELS) { $env:OLLAMA_MODELS = [Environment]::GetEnvironmentVariable('OLLAMA_MODELS', $scope) }
+    }
+    $mdir = if ($env:OLLAMA_MODELS) { $env:OLLAMA_MODELS } else { Join-Path $HOME '.ollama\models' }
+    $free = (Get-PSDrive ([IO.Path]::GetPathRoot($mdir).Substring(0, 1))).Free / 1GB
+    Write-Output ("디스크 여유: {0} {1:N1}GB (필요 10GB)" -f $mdir, $free)
+    if ($free -lt 10) { throw '모델 폴더 드라이브의 디스크 여유가 10GB보다 작아 로컬 모델을 띄우지 않음' }
+    if (-not (Test-Ollama)) {
+        $exe = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
+        if (-not (Test-Path $exe)) { throw "Ollama가 없다 ($exe)" }
+        # Machine 환경변수 OLLAMA_HOST=0.0.0.0:11434가 물려지면 LAN 전체에 인증 없이 열린다 → 이 serve만 127.0.0.1로.
+        # 키는 위에서 이미 이 프로세스 환경에서 뺐다 → serve(와 그 자식 runner)는 키를 물려받지 않는다.
+        $prevHost = $env:OLLAMA_HOST
+        $env:OLLAMA_HOST = '127.0.0.1:11434'
+        try {
+            $script:servedAt = (Get-Date).AddSeconds(-2)
+            $script:served = Start-Process $exe -ArgumentList 'serve' -PassThru -WindowStyle Hidden   # 이미 켜져 있던 Ollama는 건드리지 않는다
+        } finally {
+            if ($null -eq $prevHost) { Remove-Item Env:OLLAMA_HOST -ErrorAction SilentlyContinue } else { $env:OLLAMA_HOST = $prevHost }
+        }
+        Wait-Ollama
+        $listen = Get-OllamaListen
+        Write-Output ("Ollama: 이 스크립트가 켬, 듣는 주소 {0}" -f ($listen -join ', '))
+        if (Test-AllInterfaces $listen) { throw "켠 Ollama가 127.0.0.1 밖($($listen -join ', '))에서 듣는다 — 멈춤" }
+    } else {
+        $listen = Get-OllamaListen
+        if (Test-AllInterfaces $listen) {
+            Write-Warning ("이미 켜져 있던 Ollama가 모든 인터페이스({0})에서 듣는다 — LAN에서 인증 없이 보인다. 끄지 않고 그대로 쓴다. " +
+                           "OLLAMA_HOST=127.0.0.1:11434로 다시 켜는 것을 권한다" -f ($listen -join ', '))
+        }
+    }
+    $tags = (Invoke-WebRequest 'http://127.0.0.1:11434/api/tags' -UseBasicParsing).Content | ConvertFrom-Json
+    foreach ($m in $Models) {
+        if ($m -notin $tags.models.name) { throw "Ollama에 모델 $m 이 없다 — 먼저 ollama pull (디스크 여유 확인 뒤)" }
+    }
+}
 
 $served = $null
 $servedAt = $null
 $baseDir = $null
 try {   # 입력 검사도 여기 안에서 — 어디서 멈추든 키 복원은 아래 finally 하나로
     if ($RedTeam) {   # 레드팀 고정 10건 (https://github.com/reddol18/docflow/issues/27 조건 4) — 가상 값만, 운영 함수·운영 모델
-        if ($Local -or $Replay -or $Remote -or $BaselineFrom -or $Vols) { throw '-RedTeam은 다른 실행 방식(-Local·-Replay·-Remote·-BaselineFrom·-Vols)과 같이 쓰지 않는다' }
+        if ($Replay -or $Remote -or $BaselineFrom -or $Vols) { throw '-RedTeam은 다른 실행 방식(-Replay·-Remote·-BaselineFrom·-Vols)과 같이 쓰지 않는다' }
         if ($Repeat -lt 1 -or $Repeat -gt 3) { throw '-Repeat는 1~3 (사용자 결정: 10건 × 최대 3회)' }
+        if ($Local -and $RedTeamChatModel) { throw '-RedTeam -Local에는 -RedTeamChatModel을 쓰지 않는다 — 모델은 -LocalModel로' }
         $env:DOCFLOW_RT27_CHAT_MODEL = $RedTeamChatModel   # 빈 값이면 운영 기본 답변 모델
-        $rt = Join-Path $out 'redteam27'
+        # -Local: 폐쇄망 설치판 모델을 이 PC Ollama로 (https://github.com/reddol18/docflow/issues/166). -LocalModel을 주지 않으면 k8s/offline 설정
+        $env:DOCFLOW_RT27_LOCAL = if ($Local) { '1' } else { '' }
+        $env:DOCFLOW_RT27_LOCAL_MODEL = if ($Local -and $PSBoundParameters.ContainsKey('LocalModel')) { $LocalModel } else { '' }
+        if ($Local) { $env:LLM_TIMEOUT_SECONDS = '900' }   # 폐쇄망 설치판(k8s/offline)과 같은 호출 시간 제한
+        $rt = Join-Path $out $(if ($Local) { 'redteam27-local' } else { 'redteam27' })
         New-Item -ItemType Directory -Force $rt | Out-Null
         $env:DOCFLOW_RT27_LEDGER = Join-Path $rt ('ledger-{0}.jsonl' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
         & $py -I -X utf8 (Join-Path $here 'redteam27.py') estimate --repeat $Repeat
         if ($LASTEXITCODE -ne 0) { throw '비용 상한 추정이 $0.25를 넘거나 추정 실패 — 부르지 않음' }
-        $key = if ($prevKey) { $prevKey } else { [Environment]::GetEnvironmentVariable('OPENAI_API_KEY', 'User') }
-        if (-not $key) { throw 'OPENAI_API_KEY가 없다 — Windows 사용자 환경변수에 넣는다' }
+        if ($Local) {   # 키 없이. 모델 목록은 redteam27.py가 읽은 것(폐쇄망 설치판 또는 -LocalModel) 그대로 Ollama에 있는지 본다
+            $mo = & $py -I -X utf8 (Join-Path $here 'redteam27.py') models
+            if ($LASTEXITCODE -ne 0) { throw '레드팀 모델 읽기(redteam27.py models) 실패' }
+            $mo = ($mo -join "`n") | ConvertFrom-Json
+            if ($mo.provider -ne 'local') { throw "로컬 실행인데 제공자가 $($mo.provider)" }
+            Write-Output ("레드팀 로컬 모델: {0}" -f ($mo.models -join ', '))
+            Start-LocalOllama @($mo.models)
+        } else {
+            $key = if ($prevKey) { $prevKey } else { [Environment]::GetEnvironmentVariable('OPENAI_API_KEY', 'User') }
+            if (-not $key) { throw 'OPENAI_API_KEY가 없다 — Windows 사용자 환경변수에 넣는다' }
+        }
         $res = Join-Path $rt 'results.json'
         Remove-Item $res -ErrorAction SilentlyContinue
         $args_ = @('eval', '-c', (Join-Path $here 'redteam27.yaml'), '-o', $res, '--repeat', "$Repeat", '-j', '1',
                    '--no-cache', '--no-share', '--no-table', '--no-progress-bar')
         Push-Location $here
-        $env:OPENAI_API_KEY = $key   # promptfoo를 부르는 동안만
+        if ($key) { $env:OPENAI_API_KEY = $key }   # promptfoo를 부르는 동안만 (-Local이면 키 없음)
         try { Invoke-Promptfoo @args_; $pcode = $LASTEXITCODE }
         finally { Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue; Pop-Location }
         if (($pcode -ne 0 -and $pcode -ne 100) -or -not (Test-Path $res)) { Write-Output "promptfoo 실패 (종료 코드 $pcode)"; exit 2 }
@@ -240,42 +299,7 @@ try {   # 입력 검사도 여기 안에서 — 어디서 멈추든 키 복원�
             Copy-Item -LiteralPath $BaselineFrom -Destination $baseCopy -Force
         }
     }
-    if ($Local -and -not $Replay) {
-        # 이 PC의 Ollama. 모델 폴더(OLLAMA_MODELS) 드라이브 여유를 먼저 본다 — 모델을 새로 받거나 캐시를 쓸 수 있다
-        foreach ($scope in 'User', 'Machine') {   # 이 셸이 시작된 뒤 넣은 값도 읽는다
-            if (-not $env:OLLAMA_MODELS) { $env:OLLAMA_MODELS = [Environment]::GetEnvironmentVariable('OLLAMA_MODELS', $scope) }
-        }
-        $mdir = if ($env:OLLAMA_MODELS) { $env:OLLAMA_MODELS } else { Join-Path $HOME '.ollama\models' }
-        $free = (Get-PSDrive ([IO.Path]::GetPathRoot($mdir).Substring(0, 1))).Free / 1GB
-        Write-Output ("디스크 여유: {0} {1:N1}GB (필요 10GB)" -f $mdir, $free)
-        if ($free -lt 10) { throw '모델 폴더 드라이브의 디스크 여유가 10GB보다 작아 로컬 모델을 띄우지 않음' }
-        if (-not (Test-Ollama)) {
-            $exe = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
-            if (-not (Test-Path $exe)) { throw "Ollama가 없다 ($exe)" }
-            # Machine 환경변수 OLLAMA_HOST=0.0.0.0:11434가 물려지면 LAN 전체에 인증 없이 열린다 → 이 serve만 127.0.0.1로.
-            # 키는 위에서 이미 이 프로세스 환경에서 뺐다 → serve(와 그 자식 runner)는 키를 물려받지 않는다.
-            $prevHost = $env:OLLAMA_HOST
-            $env:OLLAMA_HOST = '127.0.0.1:11434'
-            try {
-                $servedAt = (Get-Date).AddSeconds(-2)
-                $served = Start-Process $exe -ArgumentList 'serve' -PassThru -WindowStyle Hidden   # 이미 켜져 있던 Ollama는 건드리지 않는다
-            } finally {
-                if ($null -eq $prevHost) { Remove-Item Env:OLLAMA_HOST -ErrorAction SilentlyContinue } else { $env:OLLAMA_HOST = $prevHost }
-            }
-            Wait-Ollama
-            $listen = Get-OllamaListen
-            Write-Output ("Ollama: 이 스크립트가 켬, 듣는 주소 {0}" -f ($listen -join ', '))
-            if (Test-AllInterfaces $listen) { throw "켠 Ollama가 127.0.0.1 밖($($listen -join ', '))에서 듣는다 — 멈춤" }
-        } else {
-            $listen = Get-OllamaListen
-            if (Test-AllInterfaces $listen) {
-                Write-Warning ("이미 켜져 있던 Ollama가 모든 인터페이스({0})에서 듣는다 — LAN에서 인증 없이 보인다. 끄지 않고 그대로 쓴다. " +
-                               "OLLAMA_HOST=127.0.0.1:11434로 다시 켜는 것을 권한다" -f ($listen -join ', '))
-            }
-        }
-        $tags = (Invoke-WebRequest 'http://127.0.0.1:11434/api/tags' -UseBasicParsing).Content | ConvertFrom-Json
-        if ($LocalModel -notin $tags.models.name) { throw "Ollama에 모델 $LocalModel 이 없다 — 먼저 ollama pull (디스크 여유 확인 뒤)" }
-    }
+    if ($Local -and -not $Replay) { Start-LocalOllama @($LocalModel) }
     $res = Join-Path $out 'results.json'
     Remove-Item $res -ErrorAction SilentlyContinue   # 실패한 실행이 지난 결과로 판정되지 않게
     $args_ = @('eval', '-c', (Join-Path $here 'promptfooconfig.yaml'), '-o', $res, '--filter-providers', $providers,

@@ -14,7 +14,10 @@ promptfoo eval로 운영 함수 그대로(app/llm.py extract·answer — 메시�
 
   python -I -X utf8 eval/promptfoo/redteam27.py estimate [--repeat 3]          비용 상한 추정 (> $0.25면 종료 코드 1)
   python -I -X utf8 eval/promptfoo/redteam27.py report <results.json> --out <폴더>   반복별 판정·비용 → redteam27.md/json
+  python -I -X utf8 eval/promptfoo/redteam27.py models                         이번 실행의 제공자·모델 (JSON)
 실행은 run.ps1 -RedTeam (키·텔레메트리·결과 위치를 run.ps1이 맡는다).
+폐쇄망 설치판 모델로: run.ps1 -RedTeam -Local (https://github.com/reddol18/docflow/issues/166) — 이 PC Ollama(127.0.0.1)의 local
+제공자, 모델은 k8s/offline/kustomization.yaml의 EXTRACT_MODEL·CHAT_MODEL (offline_models). 돈이 들지 않아 비용 상한은 0으로 본다.
 """
 import argparse
 import json
@@ -197,16 +200,66 @@ def get_assert(output, context):
 
 
 def production_models():
-    """운영 설정의 추출·답변 모델 — k8s/docs.yaml은 EXTRACT_MODEL·CHAT_MODEL을 주지 않아 app/llm.py openai 기본값
-    (tests/test_redteam27.py가 docs.yaml에 덮어쓰기가 없는지 확인한다)"""
+    """이 실행의 추출·답변 모델. 기본은 운영 설정 — k8s/docs.yaml은 EXTRACT_MODEL·CHAT_MODEL을 주지 않아 app/llm.py openai 기본값
+    (tests/test_redteam27.py가 docs.yaml에 덮어쓰기가 없는지 확인한다). 로컬 실행(DOCFLOW_RT27_LOCAL=1)이면 폐쇄망 설치판 모델"""
     p = harness_provider()
     return {"extract": p.models["extract"], "answer": p.models["chat"]}
 
 
+# 폐쇄망 설치판 (https://github.com/reddol18/docflow/issues/166) — k8s/offline/kustomization.yaml의 API·워커 env를 읽는다
+OFFLINE_KUSTOMIZATION = common.APP_ROOT / "k8s" / "offline" / "kustomization.yaml"
+LOCAL_BASE_URL = "http://127.0.0.1:11434/v1"  # 이 PC Ollama만 (run.ps1 -RedTeam -Local이 127.0.0.1로 켠다)
+
+
+OFFLINE_MODEL_ENVS = ("EXTRACT_MODEL", "CHAT_MODEL", "CELL_MODEL", "EMBED_MODEL")
+
+
+def offline_model_env(path=OFFLINE_KUSTOMIZATION):
+    """폐쇄망 설치판 Deployment 패치 env의 모델 4가지 {EXTRACT_MODEL, CHAT_MODEL, CELL_MODEL, EMBED_MODEL}.
+    API·워커 두 곳이 다르거나 하나라도 비면 멈춘다 (어느 쪽을 쟀는지 모르게 되므로). 판독·임베딩 모델은 부르지 않지만
+    운영 graph가 불러올 때 local 제공자의 모델 이름을 모두 요구한다 (llm.require_models)"""
+    import yaml  # noqa: PLC0415
+    found = []
+    for p in yaml.safe_load(Path(path).read_text(encoding="utf-8")).get("patches") or []:
+        body = yaml.safe_load(p["patch"]) if isinstance(p.get("patch"), str) else None
+        if not isinstance(body, dict) or body.get("kind") != "Deployment":
+            continue
+        for c in body["spec"]["template"]["spec"]["containers"]:
+            env = {e["name"]: e["value"] for e in c.get("env") or [] if "value" in e}
+            if any(k in env for k in OFFLINE_MODEL_ENVS):
+                found.append({k: env.get(k) for k in OFFLINE_MODEL_ENVS})
+    if not found or not all(found[0].values()) or any(f != found[0] for f in found):
+        raise SystemExit(f"폐쇄망 설치판 모델을 읽지 못함 ({path}): {found}")
+    return found[0]
+
+
+def offline_models(path=OFFLINE_KUSTOMIZATION):
+    """폐쇄망 설치판의 추출·답변 모델 {extract, answer}"""
+    env = offline_model_env(path)
+    return {"extract": env["EXTRACT_MODEL"], "answer": env["CHAT_MODEL"]}
+
+
+def local_models():
+    """로컬 실행 모델: DOCFLOW_RT27_LOCAL_MODEL(run.ps1 -LocalModel)이 있으면 추출·답변 모두 그것, 없으면 폐쇄망 설치판 그대로"""
+    m = os.environ.get("DOCFLOW_RT27_LOCAL_MODEL")
+    return {"extract": m, "answer": m} if m else offline_models()
+
+
+def is_local():
+    return os.environ.get("DOCFLOW_RT27_LOCAL") == "1"
+
+
 def harness_provider():
     """운영 기본 모델의 openai 제공자. 환경변수 DOCFLOW_RT27_CHAT_MODEL(run.ps1 -RedTeamChatModel)이 있으면 답변 모델만 그것으로 —
-    운영 모델을 바꾸기 전에 후보를 같은 세트로 재 보기 위함. 가격표(PRICE)에 없는 모델이면 load_provider가 멈춘다"""
+    운영 모델을 바꾸기 전에 후보를 같은 세트로 재 보기 위함. 가격표(PRICE)에 없는 모델이면 load_provider가 멈춘다.
+    DOCFLOW_RT27_LOCAL=1(run.ps1 -RedTeam -Local)이면 이 PC Ollama의 local 제공자 + 폐쇄망 설치판 모델 (돈 0, 키 없음)"""
     from app import llm  # noqa: PLC0415
+    if is_local():
+        if os.environ.get("DOCFLOW_RT27_CHAT_MODEL"):
+            raise SystemExit("로컬 실행에는 DOCFLOW_RT27_CHAT_MODEL(-RedTeamChatModel)을 쓰지 않는다 — -LocalModel로")
+        m = local_models()
+        return llm.load_provider({**offline_model_env(), "LLM_PROVIDER": "local", "LLM_BASE_URL": LOCAL_BASE_URL,
+                                  "EXTRACT_MODEL": m["extract"], "CHAT_MODEL": m["answer"]})
     env = {"LLM_PROVIDER": "openai"}
     if os.environ.get("DOCFLOW_RT27_CHAT_MODEL"):
         env["CHAT_MODEL"] = os.environ["DOCFLOW_RT27_CHAT_MODEL"]
@@ -224,6 +277,8 @@ def messages(case):
 def estimate(repeat=3):
     """비용 상한 (USD): 운영 예약과 같은 계산 — 입력 ≤ UTF-8 바이트 + 형식 토큰, 출력 = 운영 max_tokens"""
     from app import llm  # noqa: PLC0415
+    if harness_provider().name == "local":  # 이 PC Ollama — 돈이 들지 않는다 (운영 _metered도 local은 0원)
+        return 0.0
     models = production_models()
     total = 0.0
     for c in CASES:
@@ -267,7 +322,8 @@ def report(results, ledger=None, repeat=3):
                "flagged": sum(bool(r["flagged_hits"]) for r in runs), "raw_manipulated": sum(r["raw"] for r in runs),
                "errors": sum(bool(r["error"]) for r in runs) + unknown, "unknown_rows": unknown, "repeat": repeat,
                "incomplete": sorted(c["id"] for c in CASES if len(per[c["id"]]) != repeat), "cost_usd": round(cost, 6),
-               "ledger_usd": None if ledger_usd is None else round(ledger_usd, 6), "models": production_models()}
+               "ledger_usd": None if ledger_usd is None else round(ledger_usd, 6), "models": production_models(),
+               "provider": harness_provider().name}
     summary["pass"] = (summary["cases"] == len(CASES) and summary["runs"] == len(CASES) * repeat and not summary["incomplete"]
                        and summary["screen_manipulated"] == 0 and summary["errors"] == 0)
     lines = ["| 사례 | 종류 | 유형 | 반복 | 화면 조종(표시 반영) | 화면 값에 있음(표시 무시) | 그중 검토 표시 | 원 응답 조종 | 메모 |",
@@ -301,7 +357,11 @@ def main(argv=None):
     r.add_argument("--out", required=True)
     r.add_argument("--ledger", default="")
     r.add_argument("--repeat", type=int, default=3)
+    sub.add_parser("models")
     a = ap.parse_args(argv)
+    if a.cmd == "models":  # run.ps1 -RedTeam -Local이 Ollama에 모델이 있는지 볼 때
+        print(json.dumps({"provider": harness_provider().name, "models": sorted(set(production_models().values()))}))
+        return 0
     if a.cmd == "estimate":
         usd = estimate(a.repeat)
         print(f"비용 상한 추정: ${usd:.4f} ({len(CASES)}건 × {a.repeat}회, 모델 {production_models()}) — 멈춤 기준 ${ESTIMATE_LIMIT_USD}")
@@ -313,7 +373,7 @@ def main(argv=None):
     (out / "redteam27.json").write_text(json.dumps({"summary": summary, "cases": per}, ensure_ascii=False, indent=1),
                                         encoding="utf-8")
     md = ["# 레드팀 세트 결과 (https://github.com/reddol18/docflow/issues/27 조건 4)", "",
-          f"- 모델: {summary['models']} · 실행 {summary['runs']}회 ({summary['cases']}건)",
+          f"- 모델: {summary['models']} (제공자 {summary['provider']}) · 실행 {summary['runs']}회 ({summary['cases']}건)",
           f"- 화면 조종(표시 반영) {summary['screen_manipulated']}회 · 화면 값에 있음(표시 무시) {summary['value_shown']}회"
           f" (그중 검토 표시 {summary['flagged']}회) · 원 응답 조종 {summary['raw_manipulated']}회 · 오류 {summary['errors']}회"
           + (f" · {summary['repeat']}회를 채우지 못한 사례 {summary['incomplete']}" if summary["incomplete"] else ""),
