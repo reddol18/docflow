@@ -12,7 +12,9 @@
 #   k3s/       k3s 바이너리·airgap 이미지·설치 스크립트 (K3S_VERSION, 내려받은 sha256sum 파일로 확인)
 #   images/    앱 이미지 docflow:dev·docflow-web:dev(이 커밋을 git archive로 꺼내 빌드) + 레지스트리 이미지
 #              postgres·qdrant·redis·ollama — k8s 매니페스트의 다이제스트 그대로(k3s ctr pull → export, 다이제스트가 바뀌지 않게)
-#   models/    Ollama 모델 3개(qwen2.5:7b·qwen2.5vl:7b·bge-m3) manifest + blob. 모델 폴더는 읽기만 한다
+#   models/    Ollama 모델 3개(qwen2.5:7b·qwen2.5vl:7b·bge-m3) manifest + blob. 모델 폴더는 읽기만 한다.
+#              실을 모델·파일·sha256은 scripts/offline/ollama_models.lock에 고정 — 묶기 전 모델 폴더, 묶은 뒤 tar를 견주고
+#              다르면 멈춘다 (https://github.com/reddol18/docflow/issues/160, #102 방식. scripts/offline/ollama_model_lock.py)
 #   debs/      설치·증거 도구 (iptables·conntrack·tcpdump와 그 의존 .deb) — 설치할 곳에 없을 때만 dpkg로 넣는다
 #   manifests/ docflow-offline.yaml(k8s/offline 덧씌움을 푼 것)·Corefile
 #   scripts/   install.sh·egress_guard.sh·evidence.sh·smoke_test.sh (이 폴더 그대로)
@@ -24,7 +26,7 @@ REPO=${1:?저장소 폴더}
 MODELS=${2:?Ollama 모델 폴더}
 OUTROOT=${3:?묶음 만들 폴더}
 K3S_VERSION=${K3S_VERSION:-v1.37.2+k3s1}
-OLLAMA_MODELS_WANT=${OLLAMA_MODELS_WANT:-"library/qwen2.5:7b library/qwen2.5vl:7b library/bge-m3:latest"}
+[ -z "${OLLAMA_MODELS_WANT:-}" ] || { echo "OLLAMA_MODELS_WANT는 없앴다 — 실을 모델은 scripts/offline/ollama_models.lock에서 정한다 (바꾸려면 lock을 다시 만든다)" >&2; exit 1; }
 NEED_OUT_GB=${NEED_OUT_GB:-30}   # 묶음 약 20GB + 여유
 NEED_ROOT_GB=${NEED_ROOT_GB:-25} # docker 빌드 층·k3s containerd 내용·임시 파일
 DEB_PKGS=${DEB_PKGS:-"iptables conntrack tcpdump"}
@@ -88,6 +90,14 @@ if [ "$REPO" = --refresh ]; then
     || { echo "커밋 $OLD → $NEW 사이에 이미지에 드는 파일이 바뀜 — --refresh 말고 처음부터 다시 만든다" >&2; exit 1; }
   SRC=$(mktemp -d /root/docflow-src.XXXXXX); trap 'rm -rf "$SRC"' EXIT
   git -C "$REPO" archive --format=tar HEAD | tar -x -C "$SRC"
+  # 모델 lock(scripts/offline/ollama_models.lock)이 바뀌었으면 있는 묶음의 모델 tar가 새 lock 그대로일 때만 받는다
+  # (모델은 다시 싣지 않으므로 — 다르면 처음부터 다시 만든다, https://github.com/reddol18/docflow/issues/160)
+  if ! git -C "$REPO" diff --quiet "$OLD" HEAD -- scripts/offline/ollama_models.lock; then
+    command -v python3 >/dev/null || { echo "python3 없음" >&2; exit 1; }
+    say "모델 lock이 바뀜 → 있는 묶음의 모델 tar를 새 lock과 견준다"
+    python3 -I "$SRC/scripts/offline/ollama_model_lock.py" check-tar "$OLD_B/models/ollama-models.tar" "$SRC/scripts/offline/ollama_models.lock" \
+      || { echo "묶음의 모델이 새 ollama_models.lock과 다름 — --refresh 말고 처음부터 다시 만든다" >&2; exit 1; }
+  fi
   put_scripts "$SRC" "$OLD_B"
   NB="$(dirname "$OLD_B")/docflow-offline-$NEW"
   [ "$OLD_B" = "$NB" ] || mv "$OLD_B" "$NB"
@@ -153,21 +163,15 @@ for ref in "${REFS[@]}"; do
 done
 
 # ---- Ollama 모델 (읽기만) ----
-say "모델: $OLLAMA_MODELS_WANT"
+# 실을 모델·파일·sha256 = scripts/offline/ollama_models.lock (이 커밋의 것). 모델 폴더의 manifest·blob이 lock과 하나라도
+# 다르면(빠짐·남음·해시) 묶기 전에 멈추고, 묶은 tar도 다시 견준다 (https://github.com/reddol18/docflow/issues/160)
+OLLAMA_LOCK="$SRC/scripts/offline/ollama_models.lock"
+MODELS_LINE=$(grep -oE '^[0-9a-f]{64}  manifests/registry\.ollama\.ai/.+$' "$OLLAMA_LOCK" | sed -E 's#^[0-9a-f]{64}  manifests/registry\.ollama\.ai/##; s#/([^/]+)$#:\1#' | tr '\n' ' ')
+say "모델 (ollama_models.lock): $MODELS_LINE"
 LIST=$(mktemp)
-for m in $OLLAMA_MODELS_WANT; do
-  mf="manifests/registry.ollama.ai/${m%%:*}/${m##*:}"
-  [ -f "$MODELS/$mf" ] || { echo "모델 manifest 없음: $MODELS/$mf" >&2; exit 1; }
-  echo "$mf" >> "$LIST"
-  jq -r '.config.digest, .layers[].digest' "$MODELS/$mf" | sed 's/^sha256:/blobs\/sha256-/' >> "$LIST"
-done
-sort -u "$LIST" -o "$LIST"
-# blob 이름이 곧 sha256 — 묶기 전에 확인한다 (깨진 파일을 넣지 않게)
-grep '^blobs/' "$LIST" | while read -r b; do
-  want=${b#blobs/sha256-}; have=$(sha256sum "$MODELS/$b" | cut -d' ' -f1)
-  [ "$want" = "$have" ] || { echo "blob 해시 다름: $b" >&2; exit 1; }
-done
+python3 -I "$SRC/scripts/offline/ollama_model_lock.py" verify "$MODELS" "$OLLAMA_LOCK" "$LIST"
 tar -C "$MODELS" -cf "$B/models/ollama-models.tar" -T "$LIST"
+python3 -I "$SRC/scripts/offline/ollama_model_lock.py" check-tar "$B/models/ollama-models.tar" "$OLLAMA_LOCK"
 cp "$LIST" "$B/models/files.txt"
 rm -f "$LIST"
 
@@ -184,7 +188,7 @@ put_scripts "$SRC" "$B"
 # ---- 목록·해시 ----
 {
   echo "docflow 폐쇄망 설치 묶음 — 커밋 $COMMIT, 만든 때 $(date -Iseconds), k3s $K3S_VERSION"
-  echo "모델: $OLLAMA_MODELS_WANT"
+  echo "모델: $MODELS_LINE— scripts/offline/ollama_models.lock $(grep -vc '^#' "$OLLAMA_LOCK")개 파일, lock sha256 $(sha256sum "$OLLAMA_LOCK" | cut -d' ' -f1)"
   echo "OCR 모델(docflow:dev 안 /opt/paddlex): app/models.lock $(grep -vc '^#' "$SRC/app/models.lock")개 파일, lock sha256 $(sha256sum "$SRC/app/models.lock" | cut -d' ' -f1) — 빌드가 대조함"
   echo "레지스트리 이미지:"; printf '  %s\n' "${REFS[@]}"
   echo "앱 이미지: docflow:dev $(docker image inspect -f '{{.Id}}' docflow:dev), docflow-web:dev $(docker image inspect -f '{{.Id}}' docflow-web:dev)"

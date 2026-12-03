@@ -34,6 +34,10 @@ patches:
               - {name: EMBED_MODEL, value: "bge-m3"}
               - {name: EMBED_DIM, value: "1024"}
               - {name: LLM_TIMEOUT_SECONDS, value: "900"}
+              # /search '관련 문서 없음' 벡터 1위 유사도 하한 = 임베딩 모델 값(bge-m3 0.578, app/retrieval.NO_MATCH_THRESHOLD).
+              # 김해 실제 질의 9/10·잘못 1, 합성 9/12·잘못 0 (https://github.com/reddol18/docflow/issues/160, 2026-12-03 사용자 결정).
+              # /search는 API만 하므로 워커에는 넣지 않는다
+              - {name: SEARCH_NO_MATCH_THRESHOLD, value: "auto"}
               - {name: AUTH_MODES, value: "local"}
               - {name: OIDC_ISSUER, $patch: delete}
               - {name: OIDC_ALLOW_HTTP, $patch: delete}
