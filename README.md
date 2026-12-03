@@ -261,8 +261,9 @@ OCR 텍스트·색인 값에 심어진 문장이 추출과 검색 답변을 조�
 ```powershell
 .\eval\promptfoo\run.ps1                       # gpt-4.1-mini(기준)·gpt-4o-mini × 지시문 current·before_ocr_fix × 7개 철 (1800회, 약 20분·$0.66)
 .\eval\promptfoo\run.ps1 -Local -Vols 5350109-1999-0002   # + 로컬 모델(이 PC의 Ollama, 기본 llama3.1:8b). 꺼져 있으면 켜고, 켠 것만 끈다
-.\eval\promptfoo\run.ps1 -Local -LocalModel qwen2.5:7b -BaselineFrom ..\work\promptfoo\results_full_20261107.json
-                                               # 로컬 모델만 돌리고 기준(gpt-4.1-mini·current) 줄은 지난 결과에서 가져온다 (OpenAI 호출 0, 키 불필요)
+.\eval\promptfoo\run.ps1 -Work ..\work_synth\w47 -Local -LocalModel qwen2.5:7b -BaselineFrom ..\work_synth\w47\promptfoo\results_gpt41mini_c165.json
+                                               # 로컬 모델만 돌리고 기준(gpt-4.1-mini·current) 줄은 지난 결과에서 가져온다 (OpenAI 호출 0, 키 불필요).
+                                               # 기준 파일은 지금 current 지시문으로 만든 것만 — #165 전 파일은 거부된다. 실제 철(AI Hub)은 OpenAI 기준 파일이 없다 (docs/design.md)
 .\eval\promptfoo\run.ps1 -Replay               # LLM 호출 없이 저장된 추출 값으로 채점 연결만 확인 (eval/score.py와 같은 숫자)
 .\eval\promptfoo\run.ps1 -View                 # 마지막 결과를 promptfoo 비교 화면으로 (http://127.0.0.1:15500)
 ```

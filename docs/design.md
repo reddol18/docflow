@@ -334,7 +334,7 @@ https://github.com/reddol18/docflow/pull/130 에서 운영 추출 메시지에 �
 
 **새 기준 파일 (합성 철만, #165 후속 2026-12-03):** 지금 `current`로 기준 모델 gpt-4.1-mini를 합성 w47 10철(49문서)에만 다시 불렀다 — AI Hub 자료는 OpenAI로 보내지 않는다.
 `.\eval\promptfoo\run.ps1 -Work ..\work_synth\w47 -Providers '^gpt-4\.1-mini$' -Prompts '^current$'` (OpenAI 약 $0.030 = 건당 $0.00061 × 49, 토큰 60,049, 58초).
-결과 `work_synth/w47/promptfoo/results_gpt41mini_c165.json` (gate `gate_gpt41mini_c165.md`) — 앞으로 합성 `-BaselineFrom`은 이 파일을 쓴다.
+결과 `work_synth/w47/promptfoo/results_gpt41mini_c165.json` (gate `gate_gpt41mini_c165.md` — run.ps1이 쓴 `results.json`·`gate.md`를 이 이름으로 복사) — 앞으로 합성 `-BaselineFrom`은 이 파일을 쓴다.
 실제 AI Hub 철의 OpenAI 기준 파일은 만들 수 없다(데이터 정책) — 실제 철 비교는 같은 날 같은 지시문으로 잰 로컬 모델끼리만.
 
 | gpt-4.1-mini (합성 w47, 정답 50건) | 문서번호 | 시행일자 | 수신 | 제목 | 일련번호 표시 재현율 | 일자 표시 재현율 | 표시 없이 틀림 | 읽기 실패 | 건당 비용 | 지연 평균 / p95 |
@@ -346,7 +346,7 @@ https://github.com/reddol18/docflow/pull/130 에서 운영 추출 메시지에 �
   qwen2.5:7b의 합성 결과와 같은 방향이다. 표본 50건이라 몇 건 차이다.
 - **판정 확인:** `gate.py <새 qwen2.5:7b 결과> --baseline-results results_gpt41mini_c165.json`(= `run.ps1 -BaselineFrom`)이 다시 판정한다 — qwen2.5:7b는
   표시 없이 틀림 12.0% → 16.0%, 시행일자 86 → 56%, 수신 88 → 70%, 제목 90 → 82%로 실패(종료 코드 1). 같은 결과에 이전 `results_gpt41mini.json`을 주면
-  "지시문이 기준과 49건 다르다"로 거부(종료 코드 2).
+  "지시문이 기준과 49건 다르다"로 거부(종료 코드 2). 기준 파일의 49행은 모두 SYNTH 철 10개, 제공자 gpt-4.1-mini뿐이다.
 
 같은 모델(이 PC Ollama `qwen2.5:7b`, 0.13.2, 동시 1)·같은 채점 코드로 지시문만 바꿔 다시 쟀다. 옛 결과를 지금 채점 코드로 다시 채점해도
 옛 값 그대로(합성 86/60/78/84)라 차이는 지시문 때문이다. 외부 호출 0.
