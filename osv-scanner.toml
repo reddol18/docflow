@@ -4,36 +4,15 @@
 [[IgnoredVulns]]
 id = "GHSA-g3hv-75wg-m249"
 ignoreUntil = 2027-02-01
-reason = "minimatch 10.x (패턴 증폭 DoS, 11.0.1에서 고침): eslint(frontend)와 promptfoo 0.125.0(eval/promptfoo, glob 13 경유)이 쓰는 개발용 의존성. 배포 산출물에 들어가지 않고 패턴은 우리 설정 파일 글자뿐. eslint·promptfoo 갱신 때 함께 올린다. promptfoo 쪽은 https://github.com/reddol18/docflow/issues/22 에서 받아들임. IgnoredVulns는 ID 단위로 모든 lock에 걸리므로 만료는 eslint 쪽(2027-02-01)이지만, promptfoo 경로는 아래 glob 건과 함께 2026-12-07에 다시 본다."
+reason = "minimatch 10.x (패턴 증폭 DoS, 11.0.1에서 고침): eslint(frontend)와 promptfoo 0.125.0(eval/promptfoo, glob 13 경유)이 쓰는 개발용 의존성. 배포 산출물에 들어가지 않고 패턴은 우리 설정 파일 글자뿐. eslint·promptfoo 갱신 때 함께 올린다. promptfoo 쪽은 https://github.com/reddol18/docflow/issues/22 에서 받아들임. IgnoredVulns는 ID 단위로 모든 lock에 걸리므로 만료는 eslint 쪽(2027-02-01)이지만, promptfoo 경로는 promptfoo 0.127.x 올림(https://github.com/reddol18/docflow/issues/191)에서 함께 없앤다."
 
 # 아래: 모델 비교 하네스(eval/promptfoo, 개발 PC에서 손으로 돌림, 배포·이미지에 없음)의 promptfoo 0.125.0 간접 의존성.
 # 고친 판은 상위 패키지가 받지 않는 다음 메이저 판(13→14)이라 overrides로 올리면 semver 계약을 깬다 → promptfoo가 올리면 갱신. https://github.com/reddol18/docflow/issues/22
 # basic-ftp는 메이저(5→6)인데도 eval/promptfoo/package.json overrides로 올렸다(판은 그 파일 한 곳) — GHSA-c475-qrg2-pj4r 항목을 지움. https://github.com/reddol18/docflow/issues/123
 # 둘을 다르게 다루는 까닭: basic-ftp는 get-uri의 ftp: 경로 한 곳에서 Client.access·lastMod·list·downloadTo·close만 쓰고 6.x에 그대로 있음을 확인했다.
-# glob은 promptfoo가 직접 의존하고 여러 곳에서 부르는데, 14로 넘겼을 때 그 호출이 깨지는지는 확인하지 않았다 → 수용 유지.
-# IgnoredVulns는 ID 단위로 모든 lock 파일에 걸린다 — 나중에 다른 lock(frontend·requirements)에 같은 ID가 들어와도 조용히 걸러지므로
-# 만료(2026-12-07) 때 어느 lock에서 나오는지 함께 다시 본다. 위험 수용 이슈는 사용자 결정 대기.
-[[IgnoredVulns]]
-id = "GHSA-3g3m-2fjr-6pw4"
-ignoreUntil = 2026-12-07
-reason = "glob 13.0.7 (AbortSignal로 멈춘 뒤에도 폴더를 계속 읽음, 14.0.2에서 고침): promptfoo가 우리 설정의 file:// 경로를 찾을 때 쓴다. 외부에서 중단 신호·경로를 넣는 입력이 없다."
-
-# picomatch 2.3.2·4.0.7 (extglob 반복 ReDoS, 2026-10-19 공개, 고친 판 없음 — last_affected 4.0.7). 2026-11-19 사용자 결정으로 수용.
-# frontend: 두 판 모두 lock에서 "dev": true — 2.3.2는 eslint-config-next → @next/eslint-plugin-next가 고정한 fast-glob 3.3.1
-#   → micromatch → picomatch ^2, 4.0.7은 tinyglobby(typescript-eslint·eslint-import-resolver-typescript) 경유.
-#   frontend/Dockerfile은 standalone이 아니라 next build → npm prune --omit=dev → node_modules 복사 → next start라 이 둘은 이미지에서 빠진다.
-#   2.x 줄은 fast-glob 판이 고정이라 picomatch 4.x만 고쳐져도 lock 갱신으로는 안 풀린다 → eslint-config-next 갱신이나 overrides가 필요.
-# next 16.4.5 자체 사본: node_modules/next/dist/compiled/picomatch (lock에 없어 osv가 못 보고, 이미지에 들어간다). 실행 때(next start)는
-#   dist/shared/lib/match-local-pattern.js·match-remote-pattern.js(next/image 패턴 매칭)에서만 부르는데 frontend/next.config.ts에
-#   images.localPatterns/remotePatterns가 없어 도달 불가. 나머지 호출(dist/build/*)은 빌드 때 우리 코드의 패턴만 받는다. next를 올려야 고쳐진다.
-# eval/promptfoo: 2.3.2(optional) ← anymatch·readdirp ← chokidar 3.6.0(nunjucks의 optional peer, 설치는 됨). 개발 PC에서 손으로 돌리는
-#   하네스이고 배포·이미지에 없다. nunjucks 감시 기능을 promptfoo가 켜는지, 감시 패턴이 어디서 오는지는 미확인.
-# IgnoredVulns는 ID 단위로 모든 lock에 걸린다 — 다른 lock에 같은 ID가 들어와도 조용히 걸러지므로 만료(2027-02-01) 때 어느 lock에서
-# 나오는지 다시 본다. promptfoo 쪽은 위 glob 항목과 같은 날(2026-12-07)에 다시 본다. 고친 판이 나오면 올린다.
-[[IgnoredVulns]]
-id = "GHSA-fc5q-39xc-vjpf"
-ignoreUntil = 2027-02-01
-reason = "picomatch ReDoS(고친 판 없음): frontend npm 사본(2.3.2·4.0.7)은 dev라 npm prune으로 이미지에서 빠짐(2.x는 eslint-config-next의 fast-glob 3.3.1 고정 경로라 갱신·overrides 필요). next 내장 사본은 이미지에 있으나 next/image 패턴 매칭에서만 쓰고 images 패턴 설정이 없어 도달 불가 — next를 올려야 고쳐짐. promptfoo 사본은 nunjucks optional peer chokidar 경유 개발용(2026-12-07 재검토). https://github.com/reddol18/docflow/issues/141"
+# 2026-12-03 지움(사용자 결정, https://github.com/reddol18/docflow/issues/178): osv가 '쓰이지 않는 무시'로 알린 두 항목.
+#   GHSA-3g3m-2fjr-6pw4(glob): 11-30 영향 범위가 <13.0.7·14.0.0~14.0.2로 바뀌어 우리 13.0.7은 해당 없음.
+#   GHSA-fc5q-39xc-vjpf(picomatch ReDoS, https://github.com/reddol18/docflow/issues/141): 11-18 권고 철회.
 
 # 답변 평가 심판 환경(eval/answer/requirements.lock, 개발 PC 전용 가상환경, 배포·이미지에 없음)의 ragas 0.4.3 관련 2건. 고친 판 없음.
 # 2026-11-22 사용자 결정으로 수용: https://github.com/reddol18/docflow/issues/59#issuecomment-7071108747 — 고친 판이 나오면 lock을 올린다.
@@ -48,29 +27,16 @@ reason = "diskcache 5.6.3 pickle 역직렬화(캐시 폴더에 쓸 수 있는 �
 # 2026-12-01 공개 npm 권고 6건 — 개발용 lock(eval/promptfoo 하네스, frontend dev 의존성)에만 있고 배포 이미지에는 없다.
 # 2026-12-03 사용자 결정: 잠정 수용으로 PR 병합 막힘을 풀고, 이번 주(W49) 안에 promptfoo lock을 다시 만들어 semver 안에서 고쳐지는 4건
 # (cross-spawn·engine.io·fast-xml-parser·ws)을 올린다. glob 14·minimatch 11은 메이저라 위 glob 항목과 같은 처지 — 재검토일 같음.
-# frontend cross-spawn은 https://github.com/reddol18/docflow/pull/177 (병합 전)에서 7.1.2로 올린다. https://github.com/reddol18/docflow/issues/178
-# 만료 때 다시 볼 lock: eval/promptfoo(6건 모두), frontend dev(cross-spawn·minimatch). next 내장 사본(cross-spawn·glob·ws)은 lock 밖이라 osv가 못 본다.
-[[IgnoredVulns]]
-id = "GHSA-ghv9-86vm-4v8m"
-ignoreUntil = 2026-12-07
-reason = "cross-spawn 7.0.6 Windows 배치 파일 명령 주입: frontend dev·promptfoo 하네스(개발 PC) lock에만, 이미지에 없음. 넘기는 명령은 우리 스크립트가 정한다. 잠정 수용, W49에 lock 갱신 https://github.com/reddol18/docflow/issues/178"
-[[IgnoredVulns]]
-id = "GHSA-v775-f652-7rv6"
-ignoreUntil = 2026-12-07
-reason = "engine.io 6.6.11 DoS: promptfoo 하네스(개발 PC) lock에만. 보기 서버는 run.ps1 -View 때만 띄우고 127.0.0.1·Host/Origin 검사(localhost_only.cjs). 잠정 수용, W49에 lock 갱신 https://github.com/reddol18/docflow/issues/178"
-[[IgnoredVulns]]
-id = "GHSA-7cfw-w2rf-f3jc"
-ignoreUntil = 2026-12-07
-reason = "fast-xml-parser 5.12.0: promptfoo 하네스(개발 PC) lock에만, 외부 XML 입력 없음. 잠정 수용, W49에 lock 갱신 https://github.com/reddol18/docflow/issues/178"
-[[IgnoredVulns]]
-id = "GHSA-37g9-w4hg-h9qr"
-ignoreUntil = 2026-12-07
-reason = "ws 8.21.3·8.22.1 pong 메모리 DoS: promptfoo 하네스(개발 PC) lock에만, 외부 웹소켓 상대 없음. 잠정 수용, W49에 lock 갱신 https://github.com/reddol18/docflow/issues/178"
+# 그 4건은 eval/promptfoo/package.json overrides로 올려 항목을 지웠다(frontend cross-spawn은 https://github.com/reddol18/docflow/pull/177 에서 7.1.2).
+# https://github.com/reddol18/docflow/issues/178
+# 남은 2건(glob·minimatch): 2026-12-03 사용자 결정으로 2027-01-04까지 연장, promptfoo 0.127.x(glob 14·minimatch 11)로 올려 없앤다
+#   https://github.com/reddol18/docflow/issues/191. 만료 때 다시 볼 lock: eval/promptfoo(둘 다), frontend dev(minimatch).
+# next 내장 사본(cross-spawn·glob·ws)은 lock 밖이라 osv가 못 본다 — 항목을 지운 cross-spawn·ws도 그 사본은 next를 올려야 고쳐진다.
 [[IgnoredVulns]]
 id = "GHSA-qxr8-q827-836c"
-ignoreUntil = 2026-12-07
-reason = "glob 13.0.7 ignore 패턴 brace 제한 없음(14.0.6 메이저에서 고침): promptfoo가 우리 설정의 경로만 찾음, 외부 패턴 입력 없음. 위 GHSA-3g3m-2fjr-6pw4와 같이 재검토 https://github.com/reddol18/docflow/issues/178"
+ignoreUntil = 2027-01-04
+reason = "glob 13.0.7 ignore 패턴 brace 제한 없음(14.0.6 메이저에서 고침): promptfoo가 우리 설정의 경로만 찾음, 외부 패턴 입력 없음. promptfoo 0.127.x로 올려 없앰 https://github.com/reddol18/docflow/issues/191"
 [[IgnoredVulns]]
 id = "GHSA-c859-jr93-m5j4"
-ignoreUntil = 2026-12-07
-reason = "minimatch 10.2.6 escape 결과 불일치(11.0.8 메이저에서 고침): frontend dev(eslint)·promptfoo 하네스 lock에만, 이미지에 없음. 같이 재검토 https://github.com/reddol18/docflow/issues/178"
+ignoreUntil = 2027-01-04
+reason = "minimatch 10.2.6 escape 결과 불일치(11.0.8 메이저에서 고침): frontend dev(eslint)·promptfoo 하네스 lock에만, 이미지에 없음. promptfoo 쪽은 0.127.x로 올려 없앰, frontend는 eslint 갱신 때 https://github.com/reddol18/docflow/issues/191"
