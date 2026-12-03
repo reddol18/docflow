@@ -12,7 +12,8 @@
   --baseline-results <지난 결과.json>  기준 후보(criteria.yaml baseline) 줄을 지난 실행 결과에서 가져온다 → 기준 모델을 다시 부르지 않고
                    로컬 모델만 돌려 비교 (https://github.com/reddol18/docflow/issues/13). 이번 결과에 있는 철만 가져온다.
                    종료 코드 2: 이번 결과에 기준이 이미 있음, 기준 모델 id·temperature·response_format·apiBaseUrl이 이번 설정과 다름,
-                   같은 판 후보의 지시문(prompt.raw)이 문서마다 기준과 다름, 후보 문서 묶음이 기준과 다름.
+                   같은 판 후보의 지시문(prompt.raw, OCR 블록 무작위 꼬리는 빼고)이 문서마다 기준과 다름, 후보 문서 묶음이 기준과 다름.
+                   #165 전(입력 경계 없이 보낸) current 결과는 지금 current와 지시문이 달라 기준으로 쓸 수 없다 (docs/design.md).
                    그 밖의 설정 차이(max_tokens 등)는 gate.md에 경고로 남긴다.
 건당 비용: openai:chat:<모델>의 모델이 app/llm.py PRICE에 있으면 그 단가, 로컬 모델(apiBaseUrl이 127.0.0.1·localhost,
 또는 label local-ollama)·원격 GPU(label remote이고 주소가 *.proxy.runpod.net — GPU 시간 비용은 따로)·replay는 0.
@@ -240,6 +241,14 @@ def judge(cand, base, crit):
 # 기준 제공자 설정이 지난 결과와 이번 설정(promptfooconfig.yaml)에서 다를 때: 이 값들이 다르면 같은 기준이 아니다 → 종료 코드 2.
 # 그 밖의 값(max_tokens 등)은 다르면 gate.md에 경고로 남긴다 (지난 기준 파일은 max_tokens가 없어 promptfoo 기본 1024, 지금은 512)
 STRICT_CFG = ("temperature", "response_format", "apiBaseUrl")
+# current 판의 OCR 블록 꼬리(<ocr-16진 8자리>)는 호출마다 새 무작위 값이다 (llm.extract_messages, https://github.com/reddol18/docflow/issues/165)
+# → 지시문이 같은지 볼 때는 꼬리만 지운 글자로 비교한다. 데이터 안에서 꼬리 흉내를 지워도 양쪽에 같이 지워져 비교는 그대로다
+OCR_TAG_RX = re.compile(r"(</?ocr-)[0-9a-f]{8}>")
+
+
+def prompt_key(row):
+    """결과 줄의 모델에 간 지시문 글자(prompt.raw) — 무작위 꼬리만 지운 것"""
+    return OCR_TAG_RX.sub(r"\1*>", (row.get("prompt") or {}).get("raw") or "")
 
 
 def add_baseline(groups, cfg, ids, path, want):
@@ -269,7 +278,7 @@ def add_baseline(groups, cfg, ids, path, want):
         if set(g) != set(base):  # 같은 문서끼리가 아니면 비교가 틀린다
             return groups, warns, f"후보 {k}의 문서 {len(g)}건이 기준 문서 {len(base)}건과 다르다"
         if k[1] == want[1]:  # 같은 판이면 문서마다 모델에 간 지시문(시스템+사용자 글자)이 같아야 한다
-            diff = sum(1 for d, r in g.items() if (r.get("prompt") or {}).get("raw") != (base[d].get("prompt") or {}).get("raw"))
+            diff = sum(1 for d, r in g.items() if prompt_key(r) != prompt_key(base[d]))
             if diff:
                 return groups, warns, f"후보 {k}의 지시문이 기준과 {diff}건 다르다 (지시문·문서 글자가 바뀜) — 기준을 다시 만든다"
     return {**groups, want: base}, warns, None
