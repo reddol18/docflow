@@ -56,7 +56,7 @@ class TraceConfigError(ValueError):
     pass
 
 
-_state = {"on": False, "provider": None, "tracer": None, "instrumentor": None}
+_state = {"on": False, "provider": None, "tracer": None, "instrumentor": None, "endpoint": None}
 _scope = contextvars.ContextVar("docflow_trace_scope", default=None)  # {"vol", "doc_id"} 또는 {"doc_ids"}
 _lock = threading.Lock()
 
@@ -118,7 +118,8 @@ def setup(service, env=None, exporter=None, cost=None, batch=True):
         provider.add_span_processor(BatchSpanProcessor(out) if batch else SimpleSpanProcessor(out))
         inst = OpenAIInstrumentor()
         inst.instrument(tracer_provider=provider, config=trace_config())
-        _state.update(on=True, provider=provider, tracer=provider.get_tracer("docflow"), instrumentor=inst)
+        _state.update(on=True, provider=provider, tracer=provider.get_tracer("docflow"), instrumentor=inst,
+                      endpoint=endpoint or None)
     print(f"[trace] 추적 켬: {service} → {endpoint or '시험 exporter'}", flush=True)
     return True
 
@@ -130,12 +131,58 @@ def shutdown():
             return
         _state["instrumentor"].uninstrument()
         _state["provider"].shutdown()
-        _state.update(on=False, provider=None, tracer=None, instrumentor=None)
+        _state.update(on=False, provider=None, tracer=None, instrumentor=None, endpoint=None)
 
 
 def flush(timeout_ms=5000):
     if _state["on"]:
         _state["provider"].force_flush(timeout_ms)
+
+
+def current_span_id():
+    """지금 span의 id(16진 16자) — 표본 심판 점수를 그 답의 ask span에 붙일 때. 꺼져 있거나 span 밖이면 None"""
+    if not _state["on"]:
+        return None
+    from opentelemetry import trace
+    ctx = trace.get_current_span().get_span_context()
+    return format(ctx.span_id, "016x") if ctx.is_valid else None
+
+
+SPAN_ID_RX = re.compile(r"[0-9a-f]{16}")
+_annot = {"failing": False}
+
+
+def _post_annotation(url, body, timeout):
+    import httpx
+    r = httpx.post(url, json=body, timeout=timeout, follow_redirects=False)
+    r.raise_for_status()
+
+
+def annotate(span_id, name, score, label, post=None):
+    """Phoenix span 점수(annotation) 하나 — 표본 심판 (https://github.com/reddol18/docflow/issues/23 조건 5).
+    Phoenix REST POST <추적 주소의 /v1/traces 앞>/v1/span_annotations. 싣는 것: span id·점수 이름·점수(숫자)·판정(낱말)뿐 —
+    심판의 이유 글(문서·답 원문이 섞인다)은 싣지 않는다. 주소는 TRACE_OTLP_ENDPOINT(check_endpoint를 지난 내부 주소)에서만.
+    꺼져 있거나 값 모양이 틀리면 보내지 않고 False. 실패는 서버 로그 한 줄(상태가 바뀔 때만) — 부른 쪽을 멈추지 않는다"""
+    if not (_state["on"] and _state["endpoint"]) and post is None:
+        return False
+    if not (isinstance(span_id, str) and SPAN_ID_RX.fullmatch(span_id) and WORD_RX.fullmatch(name or "")
+            and WORD_RX.fullmatch(label or "") and isinstance(score, (int, float)) and not isinstance(score, bool)):
+        return False
+    base = (_state["endpoint"] or "http://127.0.0.1:6006/v1/traces").rstrip("/")
+    base = base[:-len("/v1/traces")] if base.endswith("/v1/traces") else base
+    body = {"data": [{"span_id": span_id, "name": name, "annotator_kind": "LLM",
+                      "result": {"score": float(score), "label": label}}]}
+    try:
+        (post or _post_annotation)(f"{base}/v1/span_annotations", body, EXPORT_TIMEOUT)
+    except Exception as e:  # noqa: BLE001 — 점수를 못 붙여도 심판 결과는 DB에 있다
+        if not _annot["failing"]:
+            print(f"[trace] Phoenix 점수 붙이기 실패 {type(e).__name__} — DB에는 남음 (되살아나면 한 줄 더)", file=sys.stderr, flush=True)
+        _annot["failing"] = True
+        return False
+    if _annot["failing"]:
+        print("[trace] Phoenix 점수 붙이기 다시 됨", file=sys.stderr, flush=True)
+    _annot["failing"] = False
+    return True
 
 
 def prompt_version(*texts):

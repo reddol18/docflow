@@ -135,6 +135,68 @@ def review_time_summary(day_from: dt.date, day_to: dt.date):
                         "total_min": round(float(r["total"]) / 60000, 1)} for r in rows}
 
 
+def field_quality(day_from: dt.date, day_to: dt.date, fields, flag_field, agency_of):
+    """검토자 수정 = 운영 정답 (https://github.com/reddol18/docflow/issues/23 조건 3): 기간에 색인된 문서를 기관·연도로 묶어
+    칸별 운영 오류율과 '표시 없이 고쳐진 비율'. 원천은 수정 이력(edits — 검토 제출·색인 뒤 수정·검사·단계 승인이 모두 남긴다).
+      오류율          = 그 칸이 한 번이라도 고쳐진 문서 / 문서 (기간 밖에 고쳐도 센다 — 기준은 문서가 색인된 날)
+      표시 없이 고침  = 그 칸에 검토 표시가 없는데 고쳐진 문서 / 문서 (eval '표시 없이 틀린 문서'와 같은 분모)
+    표시는 고칠 때 남긴 값(edits.flagged). 그 값이 없는 예전 행은 문서의 지금 표시(documents.flags)로 본다.
+    fields = 볼 칸(고칠 수 있는 칸), flag_field = {표시 키: 칸}(김해 serial → docno), agency_of(철) → 기관 (모르면 '-').
+    '전체' 칸(_any)은 한 칸이라도 고쳐진 문서. 연도는 문서 연도(documents.year, 모르면 null)"""
+    rng = _bounds(day_from, day_to)
+    docs = _rows("SELECT vol, doc_id, year, flags FROM documents WHERE created_at >= %s AND created_at < %s", rng)
+    eds = _rows("SELECT e.vol, e.doc_id, e.field, e.flagged FROM edits e JOIN documents d ON d.vol = e.vol AND d.doc_id = e.doc_id "
+                "WHERE d.created_at >= %s AND d.created_at < %s AND e.field = ANY(%s) AND e.old IS DISTINCT FROM e.new",
+                (*rng, list(fields)))
+    now_flag = {(d["vol"], d["doc_id"]): {flag_field.get(k, k) for k in (d["flags"] or {})} for d in docs}
+    fixed = {}  # (철, 문서) → {칸: 표시 있었나(고친 것 중 하나라도)}
+    for e in eds:
+        key = (e["vol"], e["doc_id"])
+        was = e["flagged"] if e["flagged"] is not None else e["field"] in now_flag.get(key, set())
+        cur = fixed.setdefault(key, {})
+        cur[e["field"]] = cur.get(e["field"], False) or bool(was)
+    groups = {}
+    for d in docs:
+        g = groups.setdefault((agency_of(d["vol"]), d["year"]), {"docs": 0, "fixed": {}, "silent": {}})
+        g["docs"] += 1
+        f = fixed.get((d["vol"], d["doc_id"]), {})
+        for name in [*f, "_any"] if f else ():
+            silent = (not f[name]) if name != "_any" else any(not v for v in f.values())
+            g["fixed"][name] = g["fixed"].get(name, 0) + 1
+            g["silent"][name] = g["silent"].get(name, 0) + int(silent)
+    total = {"docs": 0, "fixed": {}, "silent": {}}
+    for g in groups.values():
+        total["docs"] += g["docs"]
+        for k in ("fixed", "silent"):
+            for name, n in g[k].items():
+                total[k][name] = total[k].get(name, 0) + n
+
+    def cells(g):
+        out = {}
+        for name in [*fields, "_any"]:
+            n, s = g["fixed"].get(name, 0), g["silent"].get(name, 0)
+            out[name] = {"fixed": n, "silent": s, "error_rate": round(n / g["docs"], 4) if g["docs"] else None,
+                         "silent_rate": round(s / g["docs"], 4) if g["docs"] else None}
+        return out
+    rows = [{"agency": a, "year": y, "docs": g["docs"], "fields": cells(g)}
+            for (a, y), g in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1] is None, kv[0][1] or 0))]
+    return {"fields": list(fields), "rows": rows, "total": {"docs": total["docs"], "fields": cells(total)}}
+
+
+def quality_csv(q, labels):
+    """칸별 운영 오류율 표 (https://github.com/reddol18/docflow/issues/23 조건 3) — 리포트 CSV 끝에 빈 줄을 두고 붙인다"""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([])
+    w.writerow(["기관", "연도", "문서", "칸", "고쳐진 문서", "오류율", "표시 없이 고쳐진 문서", "표시 없이 고쳐진 비율"])
+    for r in [*q["rows"], {"agency": "전체", "year": None, **q["total"]}]:
+        for name, c in r["fields"].items():
+            w.writerow([r["agency"], "" if r["year"] is None else r["year"], r["docs"], labels.get(name, name) if name != "_any"
+                        else "전체 칸", c["fixed"], "" if c["error_rate"] is None else c["error_rate"], c["silent"],
+                        "" if c["silent_rate"] is None else c["silent_rate"]])
+    return buf.getvalue()
+
+
 INSPECTION_COLUMNS = [("vol", "철"), ("rate", "표본 비율"), ("sample", "표본 수"), ("inspected", "검사한 표본"),
                       ("fixed", "검사에서 고친 표본"), ("error_rate", "추정 오류율")]
 

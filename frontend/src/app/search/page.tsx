@@ -2,11 +2,16 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { api, type FieldDef, type Schema, type SearchHit } from "@/lib/api";
 import { Card } from "@/components/ui";
 
 const Q_MAX = 200; // 검색어 길이 상한 — 서버(`app/main.py`의 Q_MAX)와 같게
+const REASON_MAX = 200; // 👎 이유 길이 상한 — 서버(`app/opseval.py`의 REASON_MAX)와 같게
+// 바로 다시 검색: 앞 결과가 나온 뒤 이 시간 안에, 결과를 하나도 누르지 않고 다른 질의로 다시 찾으면 신호 하나 (https://github.com/reddol18/docflow/issues/23)
+const REQUERY_MS = 30_000;
+// 신호는 보내고 잊는다 — 실패해도 검색·답변 화면은 그대로
+const send = (body: Parameters<typeof api.signal>[0]) => void api.signal(body).catch(() => {});
 // 예시 칩은 김해 450건에 답이 있는 주제만 — 예전 '1997년 도로 점용 허가'는 답 없는 질의였다 (https://github.com/reddol18/docflow/issues/61)
 const EXAMPLES = ["공장설립 변경 신고", "한국전력공사 송전철탑", "1999년 행정심판청구서", "폐기물 처리 사업장"];
 
@@ -25,7 +30,13 @@ function Search() {
   const [yf, setYf] = useState("");
   const [yt, setYt] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
-  const [answer, setAnswer] = useState<{ text: string; sources: SearchHit[]; warnings: string[] } | null>(null);
+  const [answer, setAnswer] = useState<{ text: string; sources: SearchHit[]; warnings: string[]; id?: string; q: string } | null>(null);
+  // 👍/👎: 고른 표, 👎 이유 입력, 보냄 상태
+  const [vote, setVote] = useState<1 | -1 | null>(null);
+  const [reason, setReason] = useState("");
+  const [voteMsg, setVoteMsg] = useState<string | null>(null);
+  // 바로 다시 검색 판단용: 마지막 결과가 나온 때·질의·그 뒤 결과를 눌렀는지
+  const last = useRef<{ at: number; q: string; clicked: boolean } | null>(null);
   const [busy, setBusy] = useState<"search" | "ask" | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [schema, setSchema] = useState<Schema | null>(null);
@@ -54,15 +65,21 @@ function Search() {
     setQ(query);
     setBusy(kind);
     setErr(null);
+    const prev = last.current;
+    if (prev && !prev.clicked && prev.q !== query.trim() && Date.now() - prev.at < REQUERY_MS) send({ kind: "requery" });
     try {
       if (kind === "search") {
         setHits(await api.search(query, yf, yt));
         setAnswer(null);
       } else {
         const r = await api.ask(query);
-        setAnswer({ text: r.answer, sources: r.sources, warnings: r.warnings ?? [] });
+        setAnswer({ text: r.answer, sources: r.sources, warnings: r.warnings ?? [], id: r.answer_id, q: query.trim() });
         setHits(r.sources);
       }
+      setVote(null);
+      setReason("");
+      setVoteMsg(null);
+      last.current = { at: Date.now(), q: query.trim(), clicked: false };
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -116,6 +133,58 @@ function Search() {
               주의: {w}
             </p>
           ))}
+          {/* 👍/👎 + 이유 (https://github.com/reddol18/docflow/issues/23) — 이유는 민감으로 다룬다: 서버 DB에만, 로그·추적·내보내기에 없음 */}
+          {answer.id && (
+            <div className="mt-3 border-t border-slate-100 pt-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-slate-500">이 답이 도움이 됐나요?</span>
+                {([1, -1] as const).map((v) => (
+                  <button
+                    key={v}
+                    onClick={() => {
+                      setVote(v);
+                      setVoteMsg(null);
+                      if (v === 1 && answer.id) {
+                        setReason("");
+                        api.signal({ kind: "vote", answer_id: answer.id, vote: 1 }).then(
+                          () => setVoteMsg("고맙습니다"),
+                          (e) => setVoteMsg(e instanceof Error ? e.message : String(e)),
+                        );
+                      }
+                    }}
+                    aria-pressed={vote === v}
+                    className={`rounded-md border px-2.5 py-1 ${vote === v ? "border-slate-900 bg-slate-900 text-white" : "border-slate-300"}`}
+                  >
+                    {v === 1 ? "👍 도움됨" : "👎 아님"}
+                  </button>
+                ))}
+                {voteMsg && <span className="text-xs text-slate-500">{voteMsg}</span>}
+              </div>
+              {vote === -1 && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <input
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    maxLength={REASON_MAX}
+                    placeholder="무엇이 틀렸나요? (선택, 200자 — 이름 등 개인정보는 쓰지 마세요)"
+                    className="min-w-[280px] flex-1 rounded-md border border-slate-300 px-2 py-1"
+                  />
+                  <button
+                    onClick={() =>
+                      answer.id &&
+                      api.signal({ kind: "vote", answer_id: answer.id, vote: -1, reason: reason.trim() || undefined, q: answer.q }).then(
+                        () => setVoteMsg("보냈습니다"),
+                        (e) => setVoteMsg(e instanceof Error ? e.message : String(e)),
+                      )
+                    }
+                    className="rounded-md bg-slate-900 px-3 py-1 text-white"
+                  >
+                    보내기
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </Card>
       )}
 
@@ -162,7 +231,15 @@ function Search() {
                   {cols.map((c) =>
                     c.name === linkCol ? (
                       <td key={c.name} className="py-2 pr-3">
-                        <Link href={`/volumes/${encodeURIComponent(h.vol)}/documents`} className="text-blue-700 hover:underline">
+                        <Link
+                          href={`/volumes/${encodeURIComponent(h.vol)}/documents`}
+                          onClick={() => {
+                            // 근거·결과 문서 클릭 신호 (답에서 연 것이면 답 id도) — https://github.com/reddol18/docflow/issues/23
+                            if (last.current) last.current.clicked = true;
+                            send({ kind: "click", vol: h.vol, doc_id: h.doc_id, rank: i + 1, ...(answer?.id ? { answer_id: answer.id } : {}) });
+                          }}
+                          className="text-blue-700 hover:underline"
+                        >
                           {cellOf(h, c.name) || "(빈 값)"}
                         </Link>
                         <div className="font-mono text-[11px] text-slate-400">

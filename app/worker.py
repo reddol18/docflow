@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.types import Command
 
-from app import cancel, errors, jobqueue, llm, runs, store, tracing
+from app import cancel, errors, jobqueue, judge, llm, runs, store, tracing
 from app import upload as uploads
 from app.jobqueue import ASK, GRAPH, OCR_PAGE, NewJob
 
@@ -364,8 +364,11 @@ class Worker:
         user = SimpleNamespace(id=r["user_id"], username=r["username"] or "dev")
         with Keeper(self.q, job, spec.heartbeat, spec.idle, row_beat=lambda: runs.ask_beat(job.ref, token)) as keep:
             try:
+                ctx = []  # 답변 모델에 넘긴 문서 글 — 표본 심판의 문맥 (메모리에만, 행에 남기지 않는다)
                 with tracing.span("ask"):  # 추적: 질의 임베딩·답변 호출을 한 묶음으로 (질문 글은 싣지 않는다)
-                    out = main.ask_answer(r["q"], r["year_from"], r["year_to"], user)
+                    span_id = tracing.current_span_id()
+                    out = main.ask_answer(r["q"], r["year_from"], r["year_to"], user, contexts=ctx)
+                out["answer_id"] = job.ref  # 👍/👎·근거 클릭이 가리키는 답 id (https://github.com/reddol18/docflow/issues/23)
             except llm.BudgetExceeded:
                 keep.settle(lambda: runs.ask_done(job.ref, None, "budget", token))
             except llm.LLMOff:
@@ -378,6 +381,11 @@ class Worker:
                     return
                 keep.settle(lambda: runs.ask_done(job.ref, None, "internal", token))
             else:
+                # 답 기록 + 표본이면 심판에 넘김 (app/judge.py — 심판은 별도 스레드). 실패해도 답은 그대로 돌려준다
+                try:
+                    judge.after_answer(job.ref, r["user_id"], r["q"], out, ctx, span_id)
+                except Exception:
+                    errors.log_exception("[judge] 답 기록")
                 keep.settle(lambda: runs.ask_done(job.ref, out, None, token))
         if keep.lost.is_set():  # 임대를 잃어 결과를 남기지 않았다 — ack하면 행이 running으로 남는다. 되찾기에 맡긴다
             print("[worker] ask 임대를 잃어 결과를 남기지 않음 (되찾은 워커가 잇는다)", flush=True)

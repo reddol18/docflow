@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
-import { api, reportCsv, type DailyRow } from "@/lib/api";
+import { api, can, reportCsv, type DailyRow, type FieldCell, type FieldQuality, type JudgeSummary, type SignalCounts } from "@/lib/api";
+import { useMe } from "@/lib/useMe";
 import { usePoll } from "@/lib/usePoll";
 import { Card, ErrorNote, Progress, StageBadge, Stat, usd } from "@/components/ui";
 
@@ -24,6 +26,136 @@ const DAILY: { key: keyof DailyRow; label: string; fmt?: (r: DailyRow) => string
   { key: "usd", label: "비용", fmt: (r) => (r.usd ? usd(r.usd) : "–") },
 ];
 
+const REASON: Record<string, string> = { below_baseline: "기준 아래", drop: "지난주보다 크게 떨어짐" };
+const reasonText = (s: string) =>
+  s
+    .split(",")
+    .map((x) => REASON[x] ?? x)
+    .join(", ");
+const cell = (c: FieldCell | undefined) => (c && c.fixed ? `${pct(c.error_rate)} (${c.fixed}) · ${pct(c.silent_rate)}` : "–");
+
+// 칸별 운영 오류율·표시 없이 고쳐진 비율 — 기관·연도별 (https://github.com/reddol18/docflow/issues/23 조건 3)
+function QualityCard({ q, labels }: { q: FieldQuality; labels: Record<string, string> }) {
+  const cols = ["_any", ...q.fields];
+  const name = (f: string) => (f === "_any" ? "칸 하나라도" : (labels[f] ?? f));
+  return (
+    <Card title="칸별 운영 오류율 (기관·연도)">
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm tabular-nums">
+          <thead className="text-left text-xs text-slate-500">
+            <tr className="border-b border-slate-100">
+              <th className="py-2 pr-4 font-medium">기관</th>
+              <th className="py-2 pr-4 font-medium">연도</th>
+              <th className="py-2 pr-4 text-right font-medium">문서</th>
+              {cols.map((f) => (
+                <th key={f} className="py-2 pr-3 text-right font-medium whitespace-nowrap">
+                  {name(f)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {q.rows.map((x) => (
+              <tr key={`${x.agency}/${x.year}`} className="border-b border-slate-50 last:border-0">
+                <td className="py-2 pr-4 font-mono text-xs">{x.agency}</td>
+                <td className="py-2 pr-4">{x.year ?? "–"}</td>
+                <td className="py-2 pr-4 text-right">{num(x.docs)}</td>
+                {cols.map((f) => (
+                  <td key={f} className="py-2 pr-3 text-right whitespace-nowrap">
+                    {cell(x.fields[f])}
+                  </td>
+                ))}
+              </tr>
+            ))}
+            {q.rows.length > 0 && (
+              <tr className="border-t border-slate-200 font-medium">
+                <td className="py-2 pr-4" colSpan={2}>
+                  전체
+                </td>
+                <td className="py-2 pr-4 text-right">{num(q.total.docs)}</td>
+                {cols.map((f) => (
+                  <td key={f} className="py-2 pr-3 text-right whitespace-nowrap">
+                    {cell(q.total.fields[f])}
+                  </td>
+                ))}
+              </tr>
+            )}
+            {!q.rows.length && (
+              <tr>
+                <td colSpan={cols.length + 3} className="py-8 text-center text-slate-400">
+                  기간 안에 만든 문서 없음
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-3 text-xs text-slate-400">
+        칸마다 &quot;오류율 (고쳐진 문서 수) · 표시 없이 고쳐진 비율&quot;. 오류율 = 사람이 그 칸을 고친 문서 / 기간 안에 만든 문서 (검토·완료 뒤
+        수정 모두, 같은 문서는 한 번). 표시 없이 고쳐진 비율 = 고칠 때 검토 표시가 없던 칸을 고친 문서 / 문서 — 표시가 놓친 오류.
+        기관은 철 이름 규칙(납품 양식), 연도는 문서 날짜.
+      </p>
+    </Card>
+  );
+}
+
+// 표본 심판 주간 지표·검색 신호 수 (https://github.com/reddol18/docflow/issues/23 조건 4·5)
+function JudgeCard({ j, signals, admin }: { j: JudgeSummary; signals?: SignalCounts; admin: boolean }) {
+  const STATUS = { few: "표본 부족", ok: "정상", alert: "경고" } as const;
+  return (
+    <Card title="운영 평가 — 답변 근거 충실도 표본 심판·검색 신호">
+      <p className="text-xs text-slate-500">
+        {j.on
+          ? `답의 ${Math.round(j.rate * 100)}%를 로컬 심판 모델로 채점 (지시문 ${j.version}). 경고: 주간 평균 < ${j.baseline} 또는 지난주보다 ${Math.round(j.drop * 100)}%p 넘게 하락. ${j.min_samples}건 미만 주는 판정하지 않음.`
+          : "표본 심판 꺼짐 (JUDGE_BASE_URL·JUDGE_MODEL 없음) — 예전 점수만 보입니다."}
+      </p>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full text-sm tabular-nums">
+          <thead className="text-left text-xs text-slate-500">
+            <tr className="border-b border-slate-100">
+              <th className="py-2 pr-4 font-medium">주 (월요일)</th>
+              <th className="py-2 pr-4 text-right font-medium">표본</th>
+              <th className="py-2 pr-4 text-right font-medium">평균</th>
+              <th className="py-2 font-medium">판정</th>
+            </tr>
+          </thead>
+          <tbody>
+            {j.weeks.map((w) => (
+              <tr key={w.week} className="border-b border-slate-50 last:border-0">
+                <td className="py-2 pr-4 font-mono text-xs">{w.week}</td>
+                <td className="py-2 pr-4 text-right">{w.n}</td>
+                <td className="py-2 pr-4 text-right">{w.mean.toFixed(2)}</td>
+                <td className={`py-2 ${w.status === "alert" ? "text-amber-700" : "text-slate-500"}`}>
+                  {STATUS[w.status]}
+                  {w.reasons.length > 0 && ` (${w.reasons.map((x) => REASON[x]).join(", ")})`}
+                </td>
+              </tr>
+            ))}
+            {!j.weeks.length && (
+              <tr>
+                <td colSpan={4} className="py-6 text-center text-slate-400">
+                  채점 기록 없음
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {signals && (
+        <p className="mt-3 text-sm text-slate-600">
+          기간 안 신호: 👍 {signals.vote_up} · 👎 {signals.vote_down} · 근거 클릭 {signals.click} · 결과 0건 {signals.zero} · 바로 다시 검색{" "}
+          {signals.requery}
+          {admin && (
+            <Link href="/feedback" className="ml-3 text-blue-700 hover:underline">
+              사전 평가 후보 확인 →
+            </Link>
+          )}
+        </p>
+      )}
+    </Card>
+  );
+}
+
 export default function ReportPage() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -33,10 +165,19 @@ export default function ReportPage() {
   const days = r ? [...r.daily].reverse() : [];
   const sum = (k: keyof DailyRow) => days.reduce((s, d) => s + (Number(d[k]) || 0), 0);
   const cellsReviewed = sum("cells_reviewed");
+  const me = useMe();
+  const alerts = r?.judge?.alerts ?? [];
 
   return (
     <div className="space-y-6">
       <ErrorNote error={error} />
+      {/* 표본 심판 주간 경보 (https://github.com/reddol18/docflow/issues/23) — 밖으로 알리지 않고 이 화면·감사 로그·앱 로그에만 */}
+      {alerts.length > 0 && (
+        <div role="alert" className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <b>답변 근거 충실도 경고</b> —{" "}
+          {alerts.map((a) => `${a.week} 주 평균 ${a.mean.toFixed(2)} (${a.n}건, ${reasonText(a.reason)})`).join(" · ")}
+        </div>
+      )}
       <div className="flex flex-wrap items-end gap-3">
         <h1 className="text-lg font-semibold">공정·품질 리포트</h1>
         <label className="ml-auto text-xs text-slate-500">
@@ -108,6 +249,9 @@ export default function ReportPage() {
           날짜는 KST.
         </p>
       </Card>
+
+      {r?.quality && <QualityCard q={r.quality} labels={r.labels ?? {}} />}
+      {r?.judge && <JudgeCard j={r.judge} signals={r.signals} admin={can(me, "admin")} />}
 
       <Card title="철별 물량">
         <div className="overflow-x-auto">

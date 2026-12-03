@@ -81,6 +81,10 @@ def env(pg_store, monkeypatch, tmp_path):
         runs.end(vol, run, "ok")
         with store.pool.connection() as conn:
             conn.execute("INSERT INTO run_page (vol, run, page) VALUES (%s, %s, 'p')", (vol, run))
+            # 운영 평가 (https://github.com/reddol18/docflow/issues/23) — 근거 클릭 신호·평가 후보도 그 철 것은 지운다
+            conn.execute("INSERT INTO ops_signal (user_id, kind, vol, doc_id) VALUES (1, 'click', %s, %s)", (vol, pages[0]))
+            conn.execute("INSERT INTO eval_feedback (src, ref, vol, state, q, relevant) VALUES ('edit', %s, %s, 'confirmed', "
+                         "'가상', ARRAY[%s])", (f"{vol}/{pages[0]}/title", vol, pages[0]))
         q.upsert(store.COLLECTION, [PointStruct(id=i * 10 + j, vector=[1.0, float(j)], payload={"vol": vol, "doc_id": d})
                                     for j, d in enumerate((pages[0], pages[2]))])
         graph.invoke({"x": 0}, {"configurable": {"thread_id": vol}})

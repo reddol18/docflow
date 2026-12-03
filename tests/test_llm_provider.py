@@ -502,7 +502,8 @@ def test_off_edit_drops_vector(monkeypatch, fake_openai):
     monkeypatch.setattr(store, "delete_doc_vectors", lambda vol, ids: rec.dropped.append([vol, *ids]))
     d, changed, _ = main._edit_document("v1", "v1-0001", {"title": "가상 제목"}, SimpleNamespace(id=1, username="가상"))
     assert changed == ["title"] and d["fields"]["title"] == "가상 제목" and rec.saved == [d]
-    assert rec.edits == [("v1-0001", "title", "", "가상 제목")] and rec.dropped == [["v1", "v1-0001"]]
+    # 다섯째 값: 고칠 때 그 칸에 검토 표시가 있었나 (https://github.com/reddol18/docflow/issues/23 조건 3)
+    assert rec.edits == [("v1-0001", "title", "", "가상 제목", False)] and rec.dropped == [["v1", "v1-0001"]]
     assert fake_openai.made == []
 
 
@@ -539,7 +540,7 @@ def test_edit_budget_stop_saves_nothing(monkeypatch, fake_openai):
     monkeypatch.setattr(main.llm, "embed", lambda vol, texts, **k: [[0.5]] * len(texts))
     d, changed, _ = main._edit_document("v1", "v1-0001", {"title": "새 가상 제목"}, who)  # 같은 값으로 다시
     assert changed == ["title"] and d["fields"]["title"] == "새 가상 제목"
-    assert rec.saved == [d] and rec.edits == [("v1-0001", "title", "옛 가상 제목", "새 가상 제목")] and rec.vectors == [[[0.5]]]
+    assert rec.saved == [d] and rec.edits == [("v1-0001", "title", "옛 가상 제목", "새 가상 제목", False)] and rec.vectors == [[[0.5]]]
 
 
 def test_off_search_and_ask_unavailable(monkeypatch, fake_openai, ask_inline):

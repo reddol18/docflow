@@ -32,9 +32,13 @@
   GET   /ask                           ?q= 검색 상위 문서로 GPT가 답하고 근거 doc_id를 단다 (사용자별 호출 제한). 워커가 대기열에서
                                        처리한다 — ASK_WAIT_SECONDS(30) 안에 끝나면 답, 아니면 202 {id}
   GET   /ask/{req_id}                  202로 받은 /ask 요청의 결과 (요청한 사람만)
+  POST  /signals                       검색·답변 신호: 👍/👎(+이유)·근거 문서 클릭·바로 다시 검색 (결과 0건은 /search가 남김)
+  GET   /feedback/candidates           사전 평가 후보 (고친 검색 칸·👎 질문)와 확인 상태 — 관리자
+  POST  /feedback/decide               후보 확인(질의 고쳐 쓰기·정답 문서)·거절 — 관리자
+  GET   /feedback/export.jsonl         확인한 후보만 사전 평가 질의 세트(#20 형식)로 — 관리자
   GET   /graph                         흐름 그림 (mermaid)
   GET   /schema                        색인 칸 스키마 (보이는 칸·rule·손글씨 칸, 검색 열) — 화면이 칸 목록을 여기서 받는다
-  GET   /report                        공정·품질 리포트 (?day_from=&day_to=, 기본 최근 14일)
+  GET   /report                        공정·품질 리포트 (?day_from=&day_to=, 기본 최근 14일) — 칸별 운영 오류율·신호·심판 경보 포함
   GET   /report.csv                    같은 리포트 CSV
   GET   /export/check                  출력 전 검증 (?vol=…, 없으면 끝난 철 전부): 필수 빈칸·형식 위반·검토 안 끝난 건·칸 규칙 위반
   GET   /export.xlsx                   납품 양식 엑셀 (철 목록·건 색인 시트, 쪽 순서 유지) — 관리자
@@ -91,10 +95,12 @@ from app import (
     flags,
     inspection,
     jobqueue,
+    judge,  # 표본 심판 설정 (https://github.com/reddol18/docflow/issues/23 — 틀린 JUDGE_* 는 시작할 때 멈춤)
     kinds,
     layout,
     llm,
     ocr,
+    opseval,
     report,
     retrieval,  # 검색 순위 (https://github.com/reddol18/docflow/issues/61)
     runs,
@@ -679,6 +685,7 @@ def _edit_document(vol, doc_id, fields, user, source="edit"):
         if doc_id not in docs:
             raise HTTPException(404)
         old = docs[doc_id]["fields"]
+        was_flagged = flagged_fields(docs[doc_id].get("flags"))  # 고치기 전 표시 — 수정 이력에 칸마다 남긴다 (#23 조건 3)
         fix = schema_fields.normalize_input(schema_fields.SCHEMA,  # LLM 값과 같은 표기 규칙 (미상·연대·위치 등)
                                             {k: str(v).strip() for k, v in fields.items() if k in EDITABLE})
         fix = {k: v for k, v in fix.items() if v != (old.get(k) or "")}
@@ -706,7 +713,7 @@ def _edit_document(vol, doc_id, fields, user, source="edit"):
         else:
             store.save_documents([d])
     # 이력은 값이 저장된 바로 뒤, 외부 쓰기(Qdrant) 전에 — 그쪽이 실패해도 누가 무엇을 바꿨는지는 남는다
-    store.add_edits(vol, [(doc_id, k, old.get(k), v) for k, v in fix.items()], user.id, source)
+    store.add_edits(vol, [(doc_id, k, old.get(k), v, k in was_flagged) for k, v in fix.items()], user.id, source)
     if vec is not None:
         store.upsert_vectors([d], vec)
     else:  # LLM_PROVIDER=off: 예전 값으로 만든 벡터를 남기지 않는다
@@ -1327,6 +1334,11 @@ def head(vol: str, page: str, _: Viewer):
 LABEL = schema_fields.labels(schema_fields.SCHEMA)
 FLAG_FIELD = schema_fields.flag_keys(schema_fields.SCHEMA)  # 김해: 검토 표시는 일련번호(serial)에 붙지만 사람이 고치는 칸은 문서번호(docno)
 FLAG_OF = {v: k for k, v in FLAG_FIELD.items()}
+
+
+def flagged_fields(flags):
+    """문서 검토 표시 {표시 키: 사유} → 표시가 붙은 칸 이름 집합 (김해: serial 표시 → docno 칸)"""
+    return {FLAG_FIELD.get(k, k) for k in (flags or {})}
 HW_OF = {f["name"]: c for f in schema_fields.SCHEMA["fields"] if (c := flow.hw_cell(f))}  # 칸 → 잘라낸 손글씨 칸 (rule로)
 LINE_OF = schema_fields.line_crops(schema_fields.SCHEMA)  # 칸 → 잘라 둔 인쇄 글자 줄 (스키마 crop:)
 
@@ -1375,7 +1387,9 @@ def record_review(vol, flagged, fixes, user):
     """공정 리포트용: 표시된 문서·칸 수와 사람이 고친 칸 수 (https://github.com/reddol18/docflow/issues/11).
     수정 이력: 고친 칸마다 이전 값·새 값·사용자 (https://github.com/reddol18/docflow/issues/6)."""
     store.add_review_submitter(vol, user.id)  # 교차검사 근거 — 실패하면 검토 제출도 실패
-    store.add_edits(vol, changes(flagged, fixes), user.id, "review")
+    was = {d["doc_id"]: flagged_fields(d.get("flags")) for d in flagged}  # 칸마다 표시가 있었나 (#23 조건 3)
+    store.add_edits(vol, [(did, k, old, new, k in was.get(did, ())) for did, k, old, new in changes(flagged, fixes)],
+                    user.id, "review")
     store.event(vol, "review", "submit", None, docs=len(flagged),
                 cells=sum(len(d["flags"]) for d in flagged),
                 fixed_docs=len(fixes), fixed_cells=sum(len(v) for v in fixes.values()), user=user.username)
@@ -1476,13 +1490,42 @@ def report_view(_: Viewer, day_from: dt.date | None = None, day_to: dt.date | No
     return {"day_from": lo, "day_to": hi, "volume": report.volume_counts([summary(v, totals) for v in vols]),
             "daily": report.daily(lo, hi), "review_time": report.review_time_summary(lo, hi),
             "inspection": store.inspection_stats(*report._bounds(lo, hi)),  # 철별 표본 검사·추정 오류율 (https://github.com/reddol18/docflow/issues/10)
-            "columns": dict(report.COLUMNS)}
+            "columns": dict(report.COLUMNS),
+            # 운영 평가 (https://github.com/reddol18/docflow/issues/23): 칸별 운영 오류율·표시 없이 고쳐진 비율(기관·연도),
+            # 검색·답변 신호 수, 표본 심판 주간 지표와 경보
+            "quality": _quality(lo, hi), "labels": LABEL, "signals": opseval.signal_counts(*report._bounds(lo, hi)),
+            "judge": judge_summary()}
+
+
+def agency_of(vol):
+    """철 이름 → 기관: 납품 양식의 철 이름 규칙(volume_id의 agency 무리 — AI Hub 88은 생산기관코드 7자리), 안 맞으면 첫 '-' 앞,
+    '-'도 없으면 '-' (https://github.com/reddol18/docflow/issues/23 조건 3)"""
+    rx = EXPORT_TEMPLATE["volume_id"]
+    m = rx.fullmatch(vol) if rx is not None and "agency" in rx.groupindex else None
+    if m and m.group("agency"):
+        return m.group("agency")
+    return vol.split("-", 1)[0] if "-" in vol else "-"
+
+
+def _quality(lo, hi):
+    return report.field_quality(lo, hi, EDITABLE, FLAG_FIELD, agency_of)
+
+
+def judge_summary(today=None):
+    """표본 심판: 켜짐·비율·기준, 최근 주간 판정(표본 수·평균·few/ok/alert), 경보 목록. 경보 확인(새 경보면 감사·앱 로그)도 여기서"""
+    cfg = judge.CONFIG
+    today = today or dt.datetime.now(store.KST).date()
+    weeks = opseval.check_alerts(cfg.baseline, cfg.drop, today)
+    since = today - dt.timedelta(days=today.weekday() + 7 * (opseval.WEEKS - 1))
+    return {"on": cfg.on, "rate": cfg.rate if cfg.on else 0, "baseline": cfg.baseline, "drop": cfg.drop,
+            "min_samples": opseval.MIN_SAMPLES, "version": judge.VERSION, "weeks": weeks, "alerts": opseval.alerts(since)}
 
 
 @app.get("/report.csv")
 def report_csv(_: Viewer, day_from: dt.date | None = None, day_to: dt.date | None = None):
     lo, hi = _range(day_from, day_to)
-    body = report.to_csv(report.daily(lo, hi)) + report.inspection_csv(store.inspection_stats(*report._bounds(lo, hi)))
+    body = (report.to_csv(report.daily(lo, hi)) + report.inspection_csv(store.inspection_stats(*report._bounds(lo, hi)))
+            + report.quality_csv(_quality(lo, hi), LABEL))
     return Response(body, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="docflow_report_{lo}_{hi}.csv"'})
 
@@ -1770,7 +1813,8 @@ def hybrid(q, year_from=None, year_to=None, k=10, user=None, empty_on_miss=False
 # 사용자 키는 users.id (인증을 끈 개발 모드는 사용자 이름). 상한 0 = 그 창은 막지 않음
 RATE = {route: {"min": int(os.environ.get(f"{route.upper()}_PER_MIN", per_min)),
                 "day": int(os.environ.get(f"{route.upper()}_PER_DAY", per_day))}
-        for route, per_min, per_day in (("ask", 10, 200), ("search", 30, 1000))}
+        for route, per_min, per_day in (("ask", 10, 200), ("search", 30, 1000),
+                                        ("signal", 60, 2000))}  # 검색·답변 신호 (https://github.com/reddol18/docflow/issues/23)
 
 
 def _now():
@@ -1821,15 +1865,24 @@ def refund_quota(key, route, wins):
 def search(q: Annotated[str, Query(min_length=1, max_length=Q_MAX)], user: Viewer, year_from: int | None = None,
            year_to: int | None = None, k: Annotated[int, Query(ge=1, le=50)] = 10):
     with rate_limited("search", user):
-        return hybrid(q, year_from, year_to, k, user, empty_on_miss=True)
+        out = hybrid(q, year_from, year_to, k, user, empty_on_miss=True)
+    if not out:  # 결과 0건 질의 신호 (https://github.com/reddol18/docflow/issues/23 조건 4) — 남기지 못해도 검색은 그대로
+        try:
+            opseval.add_signal(getattr(user, "id", None), "zero", q=q.strip())
+        except Exception:
+            errors.log_exception("[signal] zero")
+    return out
 
 
-def ask_answer(q, year_from, year_to, user):
+def ask_answer(q, year_from, year_to, user, contexts=None):
     """검색 상위 문서로 답한다 — 워커의 ask 작업(app/worker.py)이 부른다.
-    warnings: 답에서 지운 근거 없는 인용 등 (https://github.com/reddol18/docflow/issues/27, 없으면 빈 목록)"""
+    warnings: 답에서 지운 근거 없는 인용 등 (https://github.com/reddol18/docflow/issues/27, 없으면 빈 목록).
+    contexts(목록)를 주면 답변 모델에 넘긴 문서 글을 담는다 — 표본 심판 문맥 (https://github.com/reddol18/docflow/issues/23)"""
     hits = hybrid(q, year_from, year_to, 5, user)
     for h in hits:
         h["body"] = " ".join(store.load_ocr(h["vol"], h["doc_id"])["lines"][:40])
+    if contexts is not None:
+        contexts.extend(llm.doc_contexts(hits))
     text, warnings = llm.answer(q, hits, user_id=getattr(user, "id", None))
     return {"answer": text, "sources": [{k: h[k] for k in h if k != "body"} for h in hits], "warnings": warnings}
 
@@ -1902,6 +1955,115 @@ def ask_poll(req_id: str, user: Viewer):
     if out is None:
         return JSONResponse({"id": req_id, "status": "queued"}, status_code=202)
     return out
+
+
+# ---------- 검색·답변 신호 (https://github.com/reddol18/docflow/issues/23 조건 4, app/opseval.py) ----------
+class SignalIn(BaseModel):
+    """vote: 답 id·👍(1)/👎(-1)·이유(선택)·👎면 물은 질문 / click: 근거 문서(철·문서·순위, 답에서면 답 id) / requery: 바로 다시 검색.
+    결과 0건 질의(zero)는 /search가 서버에서 남긴다 — 여기로는 받지 않는다"""
+    kind: Literal["vote", "click", "requery"]
+    answer_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{16,64}$")
+    vote: Literal[1, -1] | None = None
+    reason: str | None = Field(None, max_length=opseval.REASON_MAX)
+    q: str | None = Field(None, max_length=Q_MAX)
+    vol: str | None = Field(None, max_length=80)
+    doc_id: str | None = Field(None, pattern=r"^[\w.-]{1,120}$")
+    rank: int | None = Field(None, ge=1, le=50)
+
+
+def _own_answer(answer_id, user):
+    """그 사람이 받은 답인가 — 남의 답 id·없는 id는 404 (있는지도 드러내지 않는다)"""
+    found, owner = opseval.answer_owner(answer_id)
+    if not found or owner != getattr(user, "id", None):
+        raise HTTPException(404)
+
+
+@app.post("/signals")
+@audit_as("signal")
+def signal(body: SignalIn, user: Viewer):
+    """이유·질문 글은 민감으로 본다 — 감사에는 종류·글자 수만, 서버 로그·추적에는 싣지 않는다"""
+    with audited(user, "signal", kind=body.kind) as info, rate_limited("signal", user):
+        uid = getattr(user, "id", None)
+        if body.kind == "vote":
+            if body.answer_id is None or body.vote is None:
+                raise HTTPException(422, "답 id와 👍/👎가 필요합니다")
+            _own_answer(body.answer_id, user)
+            reason = clean_reason(body.reason or "") or None
+            q = clean_reason(body.q or "") or None if body.vote < 0 else None
+            sid = opseval.add_signal(uid, "vote", answer_id=body.answer_id, vote=body.vote, reason=reason, q=q)
+            info.update(vote=body.vote, reason_len=len(reason or ""), q_len=len(q or ""))
+        elif body.kind == "click":
+            if not body.vol or not body.doc_id:
+                raise HTTPException(422, "철과 문서가 필요합니다")
+            check(body.vol)
+            if body.answer_id is not None:
+                _own_answer(body.answer_id, user)
+            sid = opseval.add_signal(uid, "click", answer_id=body.answer_id, vol=body.vol, doc_id=body.doc_id, rank=body.rank)
+            info.update(rank=body.rank)
+        else:
+            sid = opseval.add_signal(uid, "requery")
+    return {"id": sid}
+
+
+# ---------- 사전 평가 되먹임 (https://github.com/reddol18/docflow/issues/23 조건 6) ----------
+# 후보: 검색 칸(스키마 search.keyword 중 고칠 수 있는 칸)을 사람이 고친 값 → 그 문서를 찾는 질의, 👎 받은 질문.
+# 관리자가 하나씩 확인(질의 고쳐 쓰기·정답 문서 지정)하거나 거절한다. 내보내기는 확인한 것만, #20 질의 세트 형식으로
+FEEDBACK_FIELDS = tuple(k for k in schema_fields.SCHEMA["search"]["keyword"] if k in EDITABLE)
+REF_RX = re.compile(opseval.REF_RX)
+
+
+class DecideIn(BaseModel):
+    src: Literal["edit", "down"]
+    ref: str = Field(max_length=300)
+    action: Literal["confirm", "reject"]
+    q: str | None = Field(None, max_length=Q_MAX)  # 확인할 때 질의를 고쳐 쓴다 (이름 등을 지울 때). 없으면 후보 그대로
+    relevant: list[Annotated[str, Field(pattern=r"^[\w.-]{1,120}$")]] | None = Field(None, max_length=20)  # 정답 doc_id
+
+
+@app.get("/feedback/candidates")
+def feedback_candidates(_: Admin):
+    """사람이 확인할 후보와 지금 상태 (관리자만 — 👎 이유·질문 글이 보인다)"""
+    return {"fields": list(FEEDBACK_FIELDS), "labels": LABEL, "candidates": opseval.candidates(FEEDBACK_FIELDS)}
+
+
+@app.post("/feedback/decide")
+@audit_as("feedback_decide")
+def feedback_decide(body: DecideIn, user: Admin):
+    with audited(user, "feedback_decide", src=body.src, decision=body.action) as info:
+        if not (REF_RX.fullmatch(body.ref) if body.src == "edit" else re.fullmatch(r"[0-9]{1,18}", body.ref)):
+            raise HTTPException(400, "bad ref")
+        if body.src == "edit":
+            check(body.ref.split("/", 1)[0])  # 철 이름 규칙 (점만으로 된 이름 등)
+        cand = opseval.candidate(body.src, body.ref, FEEDBACK_FIELDS, retrieval.docno_field(schema_fields.SCHEMA))
+        if cand is None:
+            raise HTTPException(404)
+        if body.action == "reject":
+            opseval.decide(body.src, body.ref, "rejected", user.id, vol=cand["vol"])
+            return {"state": "rejected"}
+        q = clean_reason(body.q if body.q is not None else cand["q"])
+        if not q:
+            raise HTTPException(400, "질의가 비었습니다")
+        rel = list(dict.fromkeys(body.relevant if body.relevant is not None else cand["relevant"]))
+        unknown = sorted(set(rel) - opseval.known_doc_ids(rel))
+        if unknown:
+            raise HTTPException(400, f"색인에 없는 문서 {len(unknown)}건")
+        opseval.decide(body.src, body.ref, "confirmed", user.id, q=q, relevant=rel,
+                       type_=cand["type"] if rel else "답 없음", vol=cand["vol"])
+        info.update(relevant=len(rel), edited_q=q != cand["q"])
+    return {"state": "confirmed", "q": q, "relevant": rel}
+
+
+@app.get("/feedback/export.jsonl")
+@audit_as("feedback_export")
+def feedback_export(user: Admin):
+    """사람이 확인한 후보만 사전 평가 질의 세트 줄로 (https://github.com/reddol18/docflow/issues/20 형식 — eval/search_score.py가 읽는다).
+    고객 환경 안 사전 평가용이다 — 질의 글이 들어 있어 밖으로 들고 나가지 않는다 (밖으로는 리포트의 집계 수치만)"""
+    with audited(user, "feedback_export") as info:
+        lines = opseval.export_lines()
+        info["rows"] = len(lines)
+    name = f"docflow_feedback_{dt.datetime.now(store.KST):%Y%m%d_%H%M}.jsonl"
+    return Response("".join(x + "\n" for x in lines), media_type="application/x-ndjson; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.get("/graph", response_class=PlainTextResponse)

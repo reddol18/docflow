@@ -176,7 +176,56 @@ export type Report = {
   daily: DailyRow[];
   review_time: Partial<Record<Timing["mode"], { docs: number; median_sec: number; mean_sec: number; total_min: number }>>;
   columns: Record<string, string>;
+  // 운영 평가 (https://github.com/reddol18/docflow/issues/23). 예전 서버 응답에는 없을 수 있다
+  quality?: FieldQuality;
+  labels?: Record<string, string>;
+  signals?: SignalCounts;
+  judge?: JudgeSummary;
 };
+
+// 칸별 운영 오류율(고쳐진 문서/문서)·표시 없이 고쳐진 비율 — 기관·연도별. 칸 이름 "_any"는 칸 하나라도
+export type FieldCell = { fixed: number; silent: number; error_rate: number | null; silent_rate: number | null };
+export type FieldQuality = {
+  fields: string[];
+  rows: { agency: string; year: number | null; docs: number; fields: Record<string, FieldCell> }[];
+  total: { docs: number; fields: Record<string, FieldCell> };
+};
+export type SignalCounts = { vote_up: number; vote_down: number; click: number; zero: number; requery: number };
+export type JudgeWeek = {
+  week: string;
+  n: number;
+  mean: number;
+  status: "few" | "ok" | "alert";
+  reasons: ("below_baseline" | "drop")[];
+  prev_mean: number | null;
+};
+export type JudgeSummary = {
+  on: boolean;
+  rate: number;
+  baseline: number;
+  drop: number;
+  min_samples: number;
+  version: string;
+  weeks: JudgeWeek[];
+  alerts: { week: string; reason: string; mean: number; n: number; prev_mean: number | null }[];
+};
+export type FeedbackCandidate = {
+  src: "edit" | "down";
+  ref: string;
+  ts: string;
+  q: string;
+  relevant: string[];
+  field: string | null;
+  vol: string | null;
+  reason: string | null;
+  state: "pending" | "confirmed" | "rejected";
+  confirmed_q: string | null;
+  confirmed_relevant: string[] | null;
+};
+export type SignalIn =
+  | { kind: "vote"; answer_id: string; vote: 1 | -1; reason?: string; q?: string }
+  | { kind: "click"; vol: string; doc_id: string; rank?: number; answer_id?: string }
+  | { kind: "requery" };
 
 export type Role = "viewer" | "reviewer" | "inspector" | "admin";
 export type Me = { username: string; name: string; role: Role };
@@ -361,7 +410,8 @@ export const api = {
   // 1초마다 GET /ask/{id} (최대 2분). 서버는 기다리는 동안 스레드를 쥐지 않게 처음 기다림을 짧게 둔다(ASK_WAIT_SECONDS)
   ask: async (q: string) => {
     // warnings: 답에서 지운 근거 없는 인용 등 (https://github.com/reddol18/docflow/issues/27). 예전 서버 응답에는 없을 수 있다
-    type Done = { answer: string; sources: SearchHit[]; warnings?: string[] };
+    // answer_id: 👍/👎·근거 클릭이 가리키는 답 (https://github.com/reddol18/docflow/issues/23)
+    type Done = { answer: string; sources: SearchHit[]; warnings?: string[]; answer_id?: string };
     type Pending = { id: string; status: "queued" };
     let r = await call<Done | Pending>(`/ask?q=${enc(q)}`);
     for (let i = 0; "status" in r && i < 120; i++) {
@@ -378,6 +428,22 @@ export const api = {
       body: JSON.stringify(rows),
     }),
   report: (dayFrom?: string, dayTo?: string) => call<Report>(`/report?${reportQuery(dayFrom, dayTo)}`),
+  // 검색·답변 신호 (https://github.com/reddol18/docflow/issues/23). keepalive: 근거 링크를 눌러 화면이 바뀌어도 보낸다
+  signal: (body: SignalIn) =>
+    call<{ id: number }>("/signals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      keepalive: true,
+    }),
+  feedbackCandidates: () =>
+    call<{ fields: string[]; labels: Record<string, string>; candidates: FeedbackCandidate[] }>("/feedback/candidates"),
+  feedbackDecide: (body: { src: "edit" | "down"; ref: string; action: "confirm" | "reject"; q?: string; relevant?: string[] }) =>
+    call<{ state: "confirmed" | "rejected"; q?: string; relevant?: string[] }>("/feedback/decide", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   edits: (vol: string, docId: string) => call<EditRow[]>(`/documents/${enc(vol)}/${enc(docId)}/edits`),
   workflow: () => call<Workflow>("/workflow"),
   volumeWorkflow: (vol: string) => call<VolumeWorkflow>(`/volumes/${enc(vol)}/workflow`),
@@ -439,7 +505,9 @@ const reportQuery = (dayFrom?: string, dayTo?: string) => {
 };
 export const reportCsv = (dayFrom?: string, dayTo?: string) => `/api/report.csv?${reportQuery(dayFrom, dayTo)}`;
 
-export const kindsXlsx = (vol: string) => `/api/export/kinds.xlsx?vol=${enc(vol)}`;
+export const feedbackExport = () => "/api/feedback/export.jsonl";
+
+export const kindsXlsx =(vol: string) => `/api/export/kinds.xlsx?vol=${enc(vol)}`;
 export const headImage = (vol: string, page: string) => `/api/head/${enc(vol)}/${enc(page)}`;
 // cell = FieldDef.hw (잘라낸 손글씨 칸 — 칸 이름이 아니다)
 export const cropImage = (vol: string, docId: string, cell: string) =>
