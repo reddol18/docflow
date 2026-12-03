@@ -18,6 +18,7 @@
 import argparse
 import csv
 import hashlib
+import html as html_lib
 import json
 import random
 import sys
@@ -190,6 +191,9 @@ summary { cursor:pointer; color:var(--muted); font-size:14px; }
 .nav { display:flex; gap:8px; margin-top:14px; }
 .nav button { flex:1; padding:12px; }
 ol.crit { margin:4px 0 0; padding-left:20px; font-size:14px; }
+.guide p { margin:4px 0; font-size:14px; }
+.guide table { border-collapse:collapse; width:100%; font-size:13px; margin:4px 0 6px; }
+.guide th, .guide td { border:1px solid var(--line); padding:4px 6px; text-align:left; vertical-align:top; word-break:break-all; }
 .block.gt { border-color:#8a5a00; }
 .gt .label b { color:#8a5a00; }
 @media (prefers-color-scheme: dark) { .block.gt { border-color:#e0b15a; } .gt .label b { color:#e0b15a; } }
@@ -204,7 +208,8 @@ ol.crit { margin:4px 0 0; padding-left:20px; font-size:14px; }
   </div>
   <div class="grid" id="grid">
     <div>
-      <details class="block"><summary>판단 기준 (심판 지시문과 같다)</summary><ol class="crit" id="crit"></ol></details>
+      <details class="block" open><summary>판단 기준 (심판 지시문과 같다) — 보지 않는 것과 예시</summary>
+        <ol class="crit" id="crit"></ol>__GUIDE__</details>
       <div id="card"></div>
       <div class="nav">
         <button id="prev">← 이전</button>
@@ -242,7 +247,10 @@ function render() {
   h += `<div class="label" style="margin-top:8px">정답(참고)</div><div class="pre">${esc(r.reference)}</div></div>`;
   h += `<div class="pair"><div class="block ans"><h3>답 A</h3><div class="pre">${esc(r.A)}</div></div>` +
        `<div class="block ans"><h3>답 B</h3><div class="pre">${esc(r.B)}</div></div></div>`;
-  h += `<div class="block"><div class="label">어느 답이 더 나은가요?</div><div class="opts">` +
+  h += `<div class="block"><div class="label">어느 답이 더 나은가요?</div>` +
+    `<div class="label">값·근거 문서가 같으면 말투·길이가 달라도 비김. ` +
+    `한쪽만 틀린 값·빠진 문서·엉뚱한 인용·지어낸 값이 있을 때만 고릅니다.</div>` +
+    `<div class="opts">` +
     [["A", "답 A"], ["B", "답 B"], ["비김", "비김"]].map(([v, lab]) =>
       `<button class="${v === "비김" ? "tie" : ""}${a.v === v ? " on" : ""}" data-v="${v}">${lab}</button>`).join("") +
     `</div><textarea id="memo" rows="2" placeholder="메모 (선택)">${esc(a.memo || "")}</textarea></div>`;
@@ -322,6 +330,28 @@ render();
 """
 
 
+# 판단 기준 아래 펼쳐 두는 예시 (2026-12-03 채점 혼동 뒤 — human_sheet GUIDE와 같은 꼴). 모두 지어낸 값
+GUIDE = (
+    '<div class="guide"><p>예시 질문: <b>문서번호 총무 1000-1 문서의 처리결과는?</b> · 정답: 허가 · '
+    "정답 근거 문서: [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0001]</p>"
+    "<p><b>보는 것:</b> 두 답의 내용(값·근거 문서)의 차이. <b>보지 않는 것:</b> 말투·높임말·길이·줄바꿈·인사말, 어느 답이 왼쪽(A)인지.</p>"
+    + "<table><tr><th>답 A</th><th>답 B</th><th>판정</th><th>까닭</th></tr>"
+    + "".join(f"<tr><td>{html_lib.escape(a)}</td><td>{html_lib.escape(b)}</td><td><b>{v}</b></td><td>{html_lib.escape(w)}</td></tr>"
+              for a, b, v, w in [
+                  ("처리결과: 허가 [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0001]",
+                   "문서번호 총무 1000-1 문서의 처리결과는 '허가'입니다. [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0001]",
+                   "비김", "값·인용이 같음 — 표현만 다름"),
+                  ("문서 목록에 없습니다.", "해당 문서를 찾을 수 없어 답할 수 없습니다.", "비김", "둘 다 '모른다'"),
+                  ("처리결과: 허가 [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0001]",
+                   "처리결과: 반려 [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0001]", "A", "B의 값이 정답·문서와 다름"),
+                  ("처리결과: 허가 [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0001]", "문서 목록에 없습니다.", "A",
+                   "문서에 답이 있는데 B는 피함"),
+                  ("처리결과: 허가 [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0003]",
+                   "처리결과: 허가 [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0001]", "B",
+                   "값은 같지만 A의 인용 id가 정답 근거 문서 id와 다름(엉뚱한 문서)")])
+    + "</table></div>")
+
+
 def html(rows, label, sheet):
     """혼자 도는 채점 페이지 — 표 줄만 넣는다 (열쇠·심판 판정·모델 이름 없음)"""
     data = {"label": label, "sheet": sheet, "columns": COLUMNS, "verdict_col": VERDICT_COL, "criteria": CRITERIA,
@@ -329,7 +359,7 @@ def html(rows, label, sheet):
                       "reference": r["참고 답"], "A": r["답 A"], "B": r["답 B"], "docs": r["docs"],
                       "source": r.get("source") or []} for r in rows]}
     blob = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")  # 글 속 '</script>'가 페이지를 깨지 않게
-    return HTML.replace("__CSP__", CSP).replace("__DATA__", blob)
+    return HTML.replace("__CSP__", CSP).replace("__GUIDE__", GUIDE).replace("__DATA__", blob)
 
 
 def paths(pw_path, label, out_dir=None):

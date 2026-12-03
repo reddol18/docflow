@@ -698,3 +698,9 @@ def test_score_pages_have_csp_and_source_docs(psheet, tmp_path):
                                    "source_id": "a07"}]}
     page = hsm.score_html(ans)
     assert 'http-equiv="Content-Security-Policy"' in page and "cite_swap" not in page and "a07" not in page
+    # 채점 기준: 위쪽에 펼친 채 문항별 예시 표와 '보지 않는 것' (2026-12-03 채점 혼동 뒤)
+    assert '<details class="block" open>' in page and "__GUIDE__" not in page
+    for want in ("값은 틀렸지만 물은 항목", "발신 부서", "정답과 같은지", "인용 id = 정답 근거 문서 id", "보지 않는 것"):
+        assert want in page, want
+    pw_page = psheet.html(rows, pw["label"], "s")
+    assert "__GUIDE__" not in pw_page and "표현만 다름" in pw_page and "보지 않는 것" in pw_page

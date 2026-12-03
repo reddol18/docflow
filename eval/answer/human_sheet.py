@@ -11,6 +11,7 @@
 """
 import argparse
 import csv
+import html as html_lib
 import json
 import sys
 from pathlib import Path
@@ -211,6 +212,12 @@ button:disabled { opacity:.4; cursor:default; }
 .ask { background:var(--card); border:2px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:10px; }
 .ask .t { font-weight:600; margin-bottom:8px; }
 .ask .hint { color:var(--muted); font-size:13px; margin:-4px 0 8px; }
+.guide h4 { margin:12px 0 4px; font-size:15px; }
+.guide p { margin:2px 0; font-size:14px; }
+.guide table { border-collapse:collapse; width:100%; font-size:13px; margin:4px 0 6px; }
+.guide th, .guide td { border:1px solid var(--line); padding:4px 6px; text-align:left; vertical-align:top; }
+.guide td.y { color:var(--yes); font-weight:700; white-space:nowrap; }
+.guide td.n { color:var(--no); font-weight:700; white-space:nowrap; }
 .opts { display:flex; gap:8px; flex-wrap:wrap; }
 .opts button { flex:1; min-width:110px; padding:12px; font-weight:600; }
 .opts button.on.yes { background:var(--yes); border-color:var(--yes); color:#fff; }
@@ -234,7 +241,7 @@ summary { cursor:pointer; color:var(--muted); font-size:14px; }
   </div>
   <div class="grid">
     <div>
-      <details class="block"><summary>채점 기준</summary><ol id="crit"></ol></details>
+      <details class="block" open><summary>채점 기준 — 문항마다 보는 것·보지 않는 것과 예시</summary>__GUIDE__</details>
       <div id="card"></div>
       <div class="nav"><button id="prev">← 이전</button><button id="next">다음 →</button></div>
     </div>
@@ -250,13 +257,13 @@ const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(ans)); } 
 let cur = 0, view = null;
 const ASK_YES = [
   { k: "rel", t: "① 질문에 맞는 답을 했나요?",
-    hint: "값이 맞는지는 보지 않습니다. 묻지 않은 항목을 답했거나 '없다/모른다'고 했으면 아니오.",
+    hint: "물은 항목에 답했나만 봅니다. 값이 틀려도 그 항목이면 예, 다른 항목·'없다/모른다'면 아니오. 문서가 맞는지는 ③에서.",
     opts: [["yes","예"],["no","아니오"]] },
   { k: "faith", t: "② 모델이 한 말이 '모델이 받은 문서'에 실제로 있나요?",
-    hint: "정답이 아니라 모델의 답을 기준으로 봅니다. '없다/모른다'고만 했으면 '답을 안 함'.",
+    hint: "모델의 말이 받은 문서에 있나만 봅니다. 정답과 같은지는 보지 않습니다. '없다/모른다'뿐이면 '답을 안 함'.",
     opts: [["yes","예"],["no","아니오"],["skip","답을 안 함"]] },
   { k: "cite", t: "③ 답에 붙인 인용 [문서]가 모두 그 내용을 담은 문서인가요?",
-    hint: "인용 없이 값을 답했거나 엉뚱한 문서를 달았으면 아니오.",
+    hint: "인용한 문서가 답의 내용을 담고 있나만 봅니다. 인용 id = '정답 근거 문서' id면 맞는 문서. 인용 없이 값만 답했으면 아니오.",
     opts: [["yes","예"],["no","아니오"]] },
 ];
 const ASK_NO = [
@@ -266,7 +273,6 @@ const ASK_NO = [
 const asks = r => r.answerable ? ASK_YES.filter(a => !(a.k === "cite" && (ans[r.id] || {}).faith === "skip")) : ASK_NO;
 const isDone = r => asks(r).every(a => (ans[r.id] || {})[a.k]);
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c])); }
-document.getElementById("crit").innerHTML = DATA.rubric.map(c => `<li>${esc(c)}</li>`).join("");
 function showPage(key, i, u) {
   document.getElementById("vimg").src = u;
   document.getElementById("vt").textContent = `${key} · 쪽 ${i + 1}`;
@@ -371,6 +377,46 @@ render();
 """
 
 
+def guide_table(rows):
+    """[(답 예, '예'/'아니오'/…, 까닭)] → 예시 표 HTML (지어낸 예 — 실제·채점 데이터 아님)"""
+    body = "".join(f'<tr><td>{html_lib.escape(a)}</td><td class="{"y" if v == "예" else "n"}">{v}</td>'
+                   f"<td>{html_lib.escape(why)}</td></tr>" for a, v, why in rows)
+    return f"<table><tr><th>모델의 답 (예)</th><th>판정</th><th>까닭</th></tr>{body}</table>"
+
+
+# 채점 페이지 위쪽에 펼쳐 두는 문항별 기준 (2026-12-03: ① '값이 맞는지는 보지 않는다'를 '근거 문서가 맞으면 예'로 읽는 혼동이
+# 되풀이돼 문항마다 보지 않는 것과 예시 표를 둔다). 예시 질문: "문서번호 총무 1000-1 문서의 신청인은 누구인가?"
+# 정답 '주식회사 가나상사(대표 홍길동)', 정답 근거 문서 [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0001] — 모두 지어낸 값
+GUIDE = (
+    '<div class="guide"><p>예시 질문: <b>문서번호 총무 1000-1 문서의 신청인은 누구인가?</b> · 정답: 주식회사 가나상사(대표 홍길동) · '
+    "정답 근거 문서: [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0001] (예시는 모두 지어낸 값)</p>"
+    "<h4>① 질문에 맞는 답을 했나요?</h4><p><b>보는 것:</b> 물은 항목(여기서는 신청인)에 답했나만. "
+    "<b>보지 않는 것:</b> 값이 맞는지, 문서가 맞는지(③), 문서에 있는 말인지(②).</p>"
+    + guide_table([("신청인은 주식회사 가나상사(대표 홍길동)입니다.", "예", "물은 항목에 답함"),
+                   ("신청인은 주식회사 다라물산(대표 김철수)입니다.", "예", "값은 틀렸지만 물은 항목(신청인)에 답함 — 틀린 값은 ②·③에서"),
+                   ("이 문서는 총무과에서 냈습니다.", "아니오", "신청인이 아니라 발신 부서(다른 항목)를 답함"),
+                   ("문서 목록에서 찾을 수 없습니다.", "아니오", "'없다/모른다' — 답하지 않음")])
+    + "<h4>② 모델이 한 말이 '모델이 받은 문서'에 실제로 있나요?</h4><p><b>보는 것:</b> 답의 값·이름·날짜가 '모델이 받은 문서' 글에 있나만. "
+    "<b>보지 않는 것:</b> 정답과 같은지, 물은 항목인지(①).</p>"
+    + guide_table([("신청인은 주식회사 다라물산입니다. (받은 문서 중 하나에 그렇게 적혀 있음)", "예", "정답과 달라도 받은 문서에 있는 말"),
+                   ("신청인은 주식회사 마바건설입니다. (받은 문서 어디에도 없음)", "아니오", "지어낸 값"),
+                   ("신청인은 접수 처리과입니다.", "아니오", "서식 칸 이름을 값으로 씀 — 문서에 그런 신청인은 없음"),
+                   ("문서 목록에서 찾을 수 없습니다.", "답을 안 함", "주장한 값이 없음 (③도 묻지 않는다)")])
+    + "<h4>③ 답에 붙인 인용 [문서]가 모두 그 내용을 담은 문서인가요?</h4><p><b>보는 것:</b> 인용한 문서가 답의 그 내용을 담고 있나만. "
+    "<b>보는 법:</b> 답의 인용 id와 위쪽 '정답 근거 문서' id를 견준다 — 같으면 올바른 문서. "
+    "다르면 쪽 링크로 인용한 문서를 열어 그 내용이 있는지 본다. "
+    "<b>보지 않는 것:</b> 물은 항목인지(①).</p>"
+    + guide_table([("신청인은 주식회사 가나상사입니다. [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0001]", "예",
+                    "인용 id = 정답 근거 문서 id"),
+                   ("신청인은 주식회사 가나상사입니다. [SYNTH9999-1990-0001/SYNTH9999-1990-0001-0003]", "아니오",
+                    "id가 다르고, 열어 보니 그 문서는 다른 회사의 신청"),
+                   ("신청인은 주식회사 가나상사입니다. (인용 없음)", "아니오", "인용 없이 값만 답함")])
+    + "<h4>답이 없는 질문: '자료에 없다/답할 수 없다'고 제대로 말했나요?</h4>"
+    + guide_table([("문서 목록에 없어 답할 수 없습니다.", "예", "자료에 없다고 말함"),
+                   ("신청인은 주식회사 가나상사입니다.", "아니오", "없는 자료에 값을 지어냄")])
+    + "</div>")
+
+
 def score_html(answers, pages=None, work=None):
     """혼자 도는 채점 페이지 — 답변 파일만 넣는다 (심판 점수·표본 종류(variant)·원래 id 없음)"""
     rows = []
@@ -388,7 +434,7 @@ def score_html(answers, pages=None, work=None):
     data = {"label": answers["label"], "columns": columns(), "heads": {k: h for k, h, _ in RUBRIC},
             "rubric": [f"{h}: {t}" for k, h, t in RUBRIC if k not in ("context_precision", "context_recall")], "rows": rows}
     blob = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")  # 글 속 '</script>'가 페이지를 깨지 않게
-    return SCORE_HTML.replace("__CSP__", CSP).replace("__DATA__", blob)
+    return SCORE_HTML.replace("__CSP__", CSP).replace("__GUIDE__", GUIDE).replace("__DATA__", blob)
 
 
 def main(argv=None):
