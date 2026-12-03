@@ -321,6 +321,7 @@ CREATE TABLE IF NOT EXISTS ops_signal (
   id bigserial PRIMARY KEY, ts timestamptz NOT NULL DEFAULT now(), user_id bigint, kind text NOT NULL,
   answer_id text, vote smallint, reason text, q text, vol text, doc_id text, rank int);
 CREATE INDEX IF NOT EXISTS ops_signal_ts ON ops_signal (ts);
+CREATE UNIQUE INDEX IF NOT EXISTS ops_signal_vote ON ops_signal (answer_id, user_id) WHERE kind = 'vote';
 CREATE TABLE IF NOT EXISTS judge_alert (
   week date PRIMARY KEY, reason text NOT NULL, mean double precision NOT NULL, n int NOT NULL, prev_mean double precision,
   ts timestamptz NOT NULL DEFAULT now());

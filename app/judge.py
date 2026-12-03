@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -157,8 +158,8 @@ def simple_prompt(instruction, data, out_model):
 
 
 def parse(text, model):
-    """응답 글에서 JSON 객체 하나를 읽는다 (앞뒤 설명·코드 울타리는 건너뜀). 못 읽으면 ValueError"""
-    s = text or ""
+    """응답 글에서 JSON 객체 하나를 읽는다 (앞뒤 설명·코드 울타리·생각 모드 모델의 <think>…</think>는 건너뜀). 못 읽으면 ValueError"""
+    s = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
     i, j = s.find("{"), s.rfind("}")
     if i < 0 or j <= i:
         raise ValueError("JSON 객체 없음")
@@ -228,7 +229,8 @@ def after_answer(answer_id, user_id, question, out, contexts, span_id=None, rng=
     부른 쪽(app/worker.py)이 예외를 삼킨다 — 여기서 무엇이 실패해도 답은 이미 돌아갔다"""
     cfg = cfg or CONFIG
     sampled = cfg.on and usable(out) and rng() < cfg.rate
-    opseval.add_answer(answer_id, user_id, sampled)
+    new = opseval.add_answer(answer_id, user_id, sampled)
+    sampled = sampled and new  # 다시 처리한 답(임대를 잃음)은 앞 기록 그대로 — 두 번 채점하지 않는다
     if sampled:
         submit(answer_id, question, out["answer"], list(contexts), span_id, cfg)
     return sampled
@@ -250,7 +252,13 @@ def submit(answer_id, question, answer, contexts, span_id, cfg):
     if _impl["inline"]:  # 시험용: 이 스레드에서 바로
         run(answer_id, question, answer, contexts, span_id, cfg)
     else:
-        _impl["pool"].submit(run, answer_id, question, answer, contexts, span_id, cfg)
+        try:
+            _impl["pool"].submit(run, answer_id, question, answer, contexts, span_id, cfg)
+        except Exception:  # 끝나는 중(shutdown 뒤) 등 — 대기 수를 되돌리고 그 답은 error
+            with _lock:
+                _impl["pending"] -= 1
+            opseval.set_judge(answer_id, "error")
+            errors.log_exception("[judge] 심판에 넘기기")
 
 
 def run(answer_id, question, answer, contexts, span_id, cfg):

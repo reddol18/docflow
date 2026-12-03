@@ -38,10 +38,18 @@ def _rows(sql, args=()):
 # ---------- 답 기록 ----------
 
 def add_answer(answer_id, user_id, sampled):
-    """/ask 답 하나 (글 없음). 같은 id를 두 번 넣으면(작업 재시도) 앞 행 그대로"""
+    """/ask 답 하나 (글 없음). 같은 id를 두 번 넣으면(임대를 잃고 다시 처리) 앞 행 그대로. 새로 넣었으면 True —
+    다시 처리한 답은 심판에 또 넘기지 않는다"""
     with store.pool.connection() as c:
-        c.execute("INSERT INTO answer_log (id, user_id, sampled, judge_state) VALUES (%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING",
-                  (answer_id, user_id, sampled, "pending" if sampled else None))
+        return c.execute("INSERT INTO answer_log (id, user_id, sampled, judge_state) VALUES (%s,%s,%s,%s) "
+                         "ON CONFLICT (id) DO NOTHING RETURNING id",
+                         (answer_id, user_id, sampled, "pending" if sampled else None)).fetchone() is not None
+
+
+def sampled_share(since):
+    """기간 안 답 수와 표본으로 뽑힌 수 (n, sampled) — 심판은 워커가 돌리므로 API는 설정 대신 기록으로 켜짐·비율을 본다"""
+    r = _rows("SELECT count(*) AS n, count(*) FILTER (WHERE sampled) AS s FROM answer_log WHERE ts >= %s", (since,))[0]
+    return r["n"], r["s"]
 
 
 def answer_owner(answer_id):
@@ -59,13 +67,17 @@ def set_judge(answer_id, state, score=None, model=None, version=None):
 # ---------- 신호 ----------
 
 def add_signal(user_id, kind, answer_id=None, vote=None, reason=None, q=None, vol=None, doc_id=None, rank=None):
-    """신호 한 행. vote는 같은 사람·같은 답의 앞 표를 지우고 넣는다 (한 트랜잭션). 넣은 행 id"""
+    """신호 한 행. vote는 같은 사람·같은 답에 하나 — 다시 누르면 그 행을 바꾼다(id 그대로, 동시 요청도 유일 색인
+    ops_signal_vote가 막는다). 행 id"""
     if kind not in KINDS:
         raise ValueError(kind)
-    with store.pool.connection() as c, c.transaction():
+    with store.pool.connection() as c:
         if kind == "vote":
-            c.execute("DELETE FROM ops_signal WHERE kind = 'vote' AND answer_id = %s AND user_id IS NOT DISTINCT FROM %s",
-                      (answer_id, user_id))
+            return c.execute(
+                "INSERT INTO ops_signal (user_id, kind, answer_id, vote, reason, q) VALUES (%s,'vote',%s,%s,%s,%s) "
+                "ON CONFLICT (answer_id, user_id) WHERE kind = 'vote' "
+                "DO UPDATE SET vote = EXCLUDED.vote, reason = EXCLUDED.reason, q = EXCLUDED.q, ts = now() RETURNING id",
+                (user_id, answer_id, vote, reason, q)).fetchone()["id"]
         return c.execute("INSERT INTO ops_signal (user_id, kind, answer_id, vote, reason, q, vol, doc_id, rank) "
                          "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                          (user_id, kind, answer_id, vote, reason, q, vol, doc_id, rank)).fetchone()["id"]
@@ -127,8 +139,10 @@ def check_alerts(baseline, drop, today=None, weeks=WEEKS):
     since = dt.datetime.combine(start, dt.time(), store.KST)
     judged = evaluate(weekly(since - dt.timedelta(days=7)), baseline, drop)  # 첫 주의 하락 비교용으로 한 주 더 읽는다
     judged = [w for w in judged if w["week"] >= start]
+    this_week = today - dt.timedelta(days=today.weekday())
     for w in judged:
-        if w["status"] != "alert":
+        w["partial"] = w["week"] >= this_week  # 아직 안 끝난 주 — 화면 판정만, 경보 행·감사는 끝난 주만 (주중 일부 값으로 굳지 않게)
+        if w["status"] != "alert" or w["partial"]:
             continue
         with store.pool.connection() as c:
             new = c.execute("INSERT INTO judge_alert (week, reason, mean, n, prev_mean) VALUES (%s,%s,%s,%s,%s) "

@@ -198,6 +198,7 @@ export type JudgeWeek = {
   status: "few" | "ok" | "alert";
   reasons: ("below_baseline" | "drop")[];
   prev_mean: number | null;
+  partial?: boolean; // 아직 안 끝난 주 — 경보 행·감사는 끝난 주만
 };
 export type JudgeSummary = {
   on: boolean;

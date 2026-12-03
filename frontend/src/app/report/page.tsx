@@ -122,7 +122,10 @@ function JudgeCard({ j, signals, admin }: { j: JudgeSummary; signals?: SignalCou
           <tbody>
             {j.weeks.map((w) => (
               <tr key={w.week} className="border-b border-slate-50 last:border-0">
-                <td className="py-2 pr-4 font-mono text-xs">{w.week}</td>
+                <td className="py-2 pr-4 font-mono text-xs">
+                  {w.week}
+                  {w.partial && <span className="ml-1 font-sans text-slate-400">(진행 중)</span>}
+                </td>
                 <td className="py-2 pr-4 text-right">{w.n}</td>
                 <td className="py-2 pr-4 text-right">{w.mean.toFixed(2)}</td>
                 <td className={`py-2 ${w.status === "alert" ? "text-amber-700" : "text-slate-500"}`}>

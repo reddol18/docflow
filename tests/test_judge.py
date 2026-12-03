@@ -83,6 +83,12 @@ def test_faithfulness_refused_and_empty():
         judge.Judge(chat=lambda p: "형식 아님").faithfulness("q", "a", ["c"])
 
 
+def test_parse_skips_think_block():
+    """생각 모드 로컬 모델(qwen3 등)이 content에 섞는 <think>…{중괄호}…</think>는 건너뛴다"""
+    r = judge.parse('<think>{"refused": 1} 고민 {x}</think>\n{"reason": "r", "refused": 0}', judge.Refusal)
+    assert r.refused == 0
+
+
 W = dt.date(2026, 11, 2)  # 월요일
 
 

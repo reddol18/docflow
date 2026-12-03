@@ -35,8 +35,19 @@ function Search() {
   const [vote, setVote] = useState<1 | -1 | null>(null);
   const [reason, setReason] = useState("");
   const [voteMsg, setVoteMsg] = useState<string | null>(null);
+  const [voting, setVoting] = useState(false); // 보내는 동안 버튼을 막는다 (두 번 누름)
+  const sendVote = (id: string, v: 1 | -1, extra: { reason?: string; q?: string } = {}) => {
+    setVoting(true);
+    api
+      .signal({ kind: "vote", answer_id: id, vote: v, ...extra })
+      .then(
+        () => setVoteMsg(v === 1 ? "고맙습니다" : "보냈습니다"),
+        (e) => setVoteMsg(e instanceof Error ? e.message : String(e)),
+      )
+      .finally(() => setVoting(false));
+  };
   // 바로 다시 검색 판단용: 마지막 결과가 나온 때·질의·그 뒤 결과를 눌렀는지
-  const last = useRef<{ at: number; q: string; clicked: boolean } | null>(null);
+  const last = useRef<{ at: number; q: string; clicked: boolean; empty: boolean } | null>(null);
   const [busy, setBusy] = useState<"search" | "ask" | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [schema, setSchema] = useState<Schema | null>(null);
@@ -66,20 +77,25 @@ function Search() {
     setBusy(kind);
     setErr(null);
     const prev = last.current;
-    if (prev && !prev.clicked && prev.q !== query.trim() && Date.now() - prev.at < REQUERY_MS) send({ kind: "requery" });
+    // 앞 결과가 0건이면 누를 것이 없었다 — 그 질의는 서버가 0건 신호로 이미 남겼다
+    if (prev && !prev.clicked && !prev.empty && prev.q !== query.trim() && Date.now() - prev.at < REQUERY_MS) send({ kind: "requery" });
     try {
+      let n: number;
       if (kind === "search") {
-        setHits(await api.search(query, yf, yt));
+        const h = await api.search(query, yf, yt);
+        setHits(h);
         setAnswer(null);
+        n = h.length;
       } else {
         const r = await api.ask(query);
         setAnswer({ text: r.answer, sources: r.sources, warnings: r.warnings ?? [], id: r.answer_id, q: query.trim() });
         setHits(r.sources);
+        n = r.sources.length;
       }
       setVote(null);
       setReason("");
       setVoteMsg(null);
-      last.current = { at: Date.now(), q: query.trim(), clicked: false };
+      last.current = { at: Date.now(), q: query.trim(), clicked: false, empty: n === 0 };
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -146,12 +162,10 @@ function Search() {
                       setVoteMsg(null);
                       if (v === 1 && answer.id) {
                         setReason("");
-                        api.signal({ kind: "vote", answer_id: answer.id, vote: 1 }).then(
-                          () => setVoteMsg("고맙습니다"),
-                          (e) => setVoteMsg(e instanceof Error ? e.message : String(e)),
-                        );
+                        sendVote(answer.id, 1);
                       }
                     }}
+                    disabled={voting}
                     aria-pressed={vote === v}
                     className={`rounded-md border px-2.5 py-1 ${vote === v ? "border-slate-900 bg-slate-900 text-white" : "border-slate-300"}`}
                   >
@@ -170,13 +184,8 @@ function Search() {
                     className="min-w-[280px] flex-1 rounded-md border border-slate-300 px-2 py-1"
                   />
                   <button
-                    onClick={() =>
-                      answer.id &&
-                      api.signal({ kind: "vote", answer_id: answer.id, vote: -1, reason: reason.trim() || undefined, q: answer.q }).then(
-                        () => setVoteMsg("보냈습니다"),
-                        (e) => setVoteMsg(e instanceof Error ? e.message : String(e)),
-                      )
-                    }
+                    onClick={() => answer.id && sendVote(answer.id, -1, { reason: reason.trim() || undefined, q: answer.q })}
+                    disabled={voting}
                     className="rounded-md bg-slate-900 px-3 py-1 text-white"
                   >
                     보내기

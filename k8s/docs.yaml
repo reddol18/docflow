@@ -436,6 +436,10 @@ spec:
         # 운영 추적 → Phoenix (app/tracing.py, k8s/phoenix.yaml). 빼면 꺼짐. 호스트는 클러스터 안만 (공인 주소면 시작할 때 멈춤).
         # Phoenix가 없거나 죽어도 앱은 그대로 — 추적만 빠지고 서버 로그에 한 줄. 워커도 같은 값
         - {name: TRACE_OTLP_ENDPOINT, value: "http://phoenix.phoenix.svc.cluster.local:6006/v1/traces"}
+        # 표본 심판 경보 기준 (app/judge.py) — 리포트를 열 때도 판정하므로 워커의 JUDGE_BASELINE·JUDGE_DROP을 바꾸면 여기도 같은 값.
+        # 심판 모델 주소(JUDGE_BASE_URL)는 워커에만 — 리포트의 켜짐·비율은 기록(answer_log)으로 본다
+        # - {name: JUDGE_BASELINE, value: "0.8"}
+        # - {name: JUDGE_DROP, value: "0.10"}
         - {name: PYTHONUNBUFFERED, value: "1"}
         - {name: HOME, value: /home/app}  # 아래 emptyDir (루트 파일시스템이 읽기 전용이라 홈 아래 캐시도 여기에)
         # 인증 (app/auth.py 머리말). 설치 환경마다: local / oidc / local,oidc

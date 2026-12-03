@@ -1517,7 +1517,11 @@ def judge_summary(today=None):
     today = today or dt.datetime.now(store.KST).date()
     weeks = opseval.check_alerts(cfg.baseline, cfg.drop, today)
     since = today - dt.timedelta(days=today.weekday() + 7 * (opseval.WEEKS - 1))
-    return {"on": cfg.on, "rate": cfg.rate if cfg.on else 0, "baseline": cfg.baseline, "drop": cfg.drop,
+    # 심판은 워커에서 돈다 — API에 JUDGE_BASE_URL이 없어도 최근 14일 기록에 표본이 있으면 켜진 것으로, 비율은 실제 뽑힌 몫
+    n, s = opseval.sampled_share(dt.datetime.combine(today - dt.timedelta(days=14), dt.time(), store.KST))
+    on = cfg.on or s > 0
+    rate = cfg.rate if cfg.on else (round(s / n, 4) if n else 0)
+    return {"on": on, "rate": rate, "baseline": cfg.baseline, "drop": cfg.drop,
             "min_samples": opseval.MIN_SAMPLES, "version": judge.VERSION, "weeks": weeks, "alerts": opseval.alerts(since)}
 
 
@@ -2021,9 +2025,13 @@ class DecideIn(BaseModel):
 
 
 @app.get("/feedback/candidates")
-def feedback_candidates(_: Admin):
-    """사람이 확인할 후보와 지금 상태 (관리자만 — 👎 이유·질문 글이 보인다)"""
-    return {"fields": list(FEEDBACK_FIELDS), "labels": LABEL, "candidates": opseval.candidates(FEEDBACK_FIELDS)}
+@audit_as("feedback_candidates")
+def feedback_candidates(user: Admin):
+    """사람이 확인할 후보와 지금 상태 (관리자만 — 👎 이유·질문 글이 보인다, 그래서 열람도 감사에 건수만)"""
+    with audited(user, "feedback_candidates") as info:
+        cands = opseval.candidates(FEEDBACK_FIELDS)
+        info["rows"] = len(cands)
+    return {"fields": list(FEEDBACK_FIELDS), "labels": LABEL, "candidates": cands}
 
 
 @app.post("/feedback/decide")

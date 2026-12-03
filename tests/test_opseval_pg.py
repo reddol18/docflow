@@ -173,8 +173,11 @@ def test_four_signals_recorded(app, monkeypatch):
     assert got[3]["q"] == f"{NAME} 없는 검색"
     # 다시 누르면 앞 표를 바꾼다. 👍에는 질문을 남기지 않는다
     assert c.post("/signals", json={"kind": "vote", "answer_id": aid, "vote": 1, "q": "남기지 않음"}, headers=ADMIN).status_code == 200
-    votes = rows("SELECT vote, q FROM ops_signal WHERE kind = 'vote'")
-    assert votes == [{"vote": 1, "q": None}]
+    votes = rows("SELECT id, vote, q FROM ops_signal WHERE kind = 'vote'")
+    assert votes == [{"id": r.json()["id"], "vote": 1, "q": None}]  # 같은 행(id 그대로 — 관리자 판정이 따라간다)
+    with pytest.raises(Exception, match="ops_signal_vote"):  # 동시 요청도 유일 색인이 한 행으로 막는다
+        with store.pool.connection() as cn:
+            cn.execute("INSERT INTO ops_signal (user_id, kind, answer_id, vote) VALUES (1, 'vote', %s, -1)", (aid,))
     assert opseval.signal_counts(dt.datetime(2000, 1, 1, tzinfo=store.KST), dt.datetime(2100, 1, 1, tzinfo=store.KST)) == \
         {"vote_up": 1, "vote_down": 0, "click": 1, "zero": 1, "requery": 1}
     # 거절: 남의 답 404, 없는 답 404, 이유 길이 넘침 422, 빠진 칸 422, 잘못된 철 400, 로그인 없음 401, 0건 종류는 받지 않음
@@ -231,6 +234,9 @@ def test_sample_about_five_percent(app, monkeypatch):
     assert rows("SELECT count(*) AS n FROM answer_log")[0]["n"] == 400
     assert rows("SELECT DISTINCT judge_version, judge_model FROM answer_log WHERE score IS NOT NULL") == \
         [{"judge_version": "ko-3", "judge_model": "fake-judge"}]
+    # 같은 답을 다시 처리하면(임대를 잃고 재처리) 앞 기록 그대로 — 두 번 채점하지 않는다
+    assert not judge.after_answer(f"ans{0:020d}", 1, "가상 질문", out, ["문맥"], rng=lambda: 0.0, cfg=cfg)
+    assert len(fj.calls) == n
     # 근거 없는 답·숨긴 답은 뽑지 않는다
     assert not judge.after_answer("x" * 20, 1, "q", {"answer": "a", "sources": []}, [], rng=lambda: 0.0, cfg=cfg)
     assert not judge.after_answer("y" * 20, 1, "q", {"answer": judge.llm.LEAK_MESSAGE, "sources": [HIT]}, [], rng=lambda: 0.0,
@@ -249,7 +255,8 @@ def test_judge_failure_does_not_break_ask(app, monkeypatch, capsys):
     assert "[judge] 심판 실패 RuntimeError" in err and NAME not in err
     # 답 기록 자체가 실패해도 답은 돌아간다
     monkeypatch.setattr(judge.opseval, "add_answer", lambda *a: (_ for _ in ()).throw(RuntimeError("db")))
-    assert ask(app)["answer"].startswith("가상 답")
+    out = ask(app)
+    assert out["answer"].startswith("가상 답") and "answer_id" not in out  # 기록 없는 답 id는 주지 않는다 (표·클릭이 404가 되므로)
 
 
 def put_scores(week_monday, scores):
@@ -265,17 +272,22 @@ def test_weekly_alert_in_report_and_audit_once(app, monkeypatch, capsys):
     20건 미만 주는 판정하지 않는다"""
     today = dt.datetime.now(store.KST).date()
     this = today - dt.timedelta(days=today.weekday())
-    put_scores(this - dt.timedelta(days=14), [0.1] * 19)  # 19건 — 판정 안 함
-    put_scores(this - dt.timedelta(days=7), [0.9] * 20)  # 평균 0.9
-    put_scores(this, [0.7] * 25)  # 평균 0.7 — 기준선 아래 + 20%p 하락
+    last = this - dt.timedelta(days=7)
+    put_scores(this - dt.timedelta(days=21), [0.1] * 19)  # 19건 — 판정 안 함
+    put_scores(this - dt.timedelta(days=14), [0.9] * 20)  # 평균 0.9
+    put_scores(last, [0.7] * 25)  # 평균 0.7 — 기준선 아래 + 20%p 하락 (끝난 주)
+    put_scores(this, [0.5] * 30)  # 이번 주(진행 중) — 화면 판정만, 경보 행·감사는 주가 끝난 뒤
     for _ in range(2):
         j = app.c.get("/report", headers=VIEWER).json()["judge"]
     weeks = {w["week"]: w for w in j["weeks"]}
-    assert weeks[str(this)]["status"] == "alert" and weeks[str(this)]["reasons"] == ["below_baseline", "drop"]
-    assert weeks[str(this - dt.timedelta(days=14))]["status"] == "few"
-    assert weeks[str(this - dt.timedelta(days=7))]["status"] == "ok"
-    assert [a["week"] for a in j["alerts"]] == [str(this)] and j["alerts"][0]["reason"] == "below_baseline,drop"
+    assert weeks[str(last)]["status"] == "alert" and weeks[str(last)]["reasons"] == ["below_baseline", "drop"]
+    assert weeks[str(this - dt.timedelta(days=21))]["status"] == "few"
+    assert weeks[str(this - dt.timedelta(days=14))]["status"] == "ok"
+    assert weeks[str(this)]["status"] == "alert" and weeks[str(this)]["partial"] is True
+    assert [a["week"] for a in j["alerts"]] == [str(last)] and j["alerts"][0]["reason"] == "below_baseline,drop"
     assert (j["baseline"], j["drop"], j["min_samples"]) == (0.8, 0.1, 20)
+    # API에 심판 설정이 없어도(워커에서만 돈다) 기록에 표본이 있으면 켜짐, 비율은 실제 뽑힌 몫
+    assert judge.CONFIG.on is False and j["on"] is True and j["rate"] == 1.0
     auth.audit_flush()
     al = rows("SELECT result, info FROM audit WHERE action = 'judge_alert'")
     assert len(al) == 1 and al[0]["result"] == "alert" and al[0]["info"]["n"] == 25
@@ -323,6 +335,8 @@ def test_feedback_confirm_then_export(app, monkeypatch, tmp_path):
     assert s["rrf"]["전체"]["n"] == 2 and s["rrf"]["전체"]["recall@5"] == 1.0
     assert NAME not in r.text and "이유" not in r.text  # 이유 글·고친 질문의 원래 글은 없음
     auth.audit_flush()
+    seen = rows("SELECT result, info FROM audit WHERE action = 'feedback_candidates' ORDER BY id")
+    assert [(e["result"], (e["info"] or {}).get("rows")) for e in seen] == [("rejected_403", None), ("ok", 3)]  # 민감 글 열람도 감사
     ex = rows("SELECT result, info FROM audit WHERE action = 'feedback_export' ORDER BY id")
     assert [(e["result"], (e["info"] or {}).get("rows")) for e in ex] == [("ok", 2), ("rejected_403", None)]
 

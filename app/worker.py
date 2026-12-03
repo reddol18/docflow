@@ -368,7 +368,6 @@ class Worker:
                 with tracing.span("ask"):  # 추적: 질의 임베딩·답변 호출을 한 묶음으로 (질문 글은 싣지 않는다)
                     span_id = tracing.current_span_id()
                     out = main.ask_answer(r["q"], r["year_from"], r["year_to"], user, contexts=ctx)
-                out["answer_id"] = job.ref  # 👍/👎·근거 클릭이 가리키는 답 id (https://github.com/reddol18/docflow/issues/23)
             except llm.BudgetExceeded:
                 keep.settle(lambda: runs.ask_done(job.ref, None, "budget", token))
             except llm.LLMOff:
@@ -384,6 +383,9 @@ class Worker:
                 # 답 기록 + 표본이면 심판에 넘김 (app/judge.py — 심판은 별도 스레드). 실패해도 답은 그대로 돌려준다
                 try:
                     judge.after_answer(job.ref, r["user_id"], r["q"], out, ctx, span_id)
+                    # 👍/👎·근거 클릭이 가리키는 답 id (https://github.com/reddol18/docflow/issues/23) — 답 기록이 남았을 때만
+                    # (없으면 표·클릭이 늘 404가 된다)
+                    out["answer_id"] = job.ref
                 except Exception:
                     errors.log_exception("[judge] 답 기록")
                 keep.settle(lambda: runs.ask_done(job.ref, out, None, token))
