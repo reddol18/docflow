@@ -11,6 +11,7 @@ https://github.com/reddol18/docflow/issues/81. 인터넷이 없는 현장에 묶
 | 추출·답변 | `qwen2.5:7b` | 〃 |
 | 손글씨 칸 | `qwen2.5vl:7b` | 〃 |
 | 임베딩 | `bge-m3`, `EMBED_DIM=1024` → Qdrant 모음 `documents_bge-m3_1024` | 〃, `app/store.py` `embed_config` |
+| '관련 문서 없음' | `SEARCH_NO_MATCH_THRESHOLD=auto` → bge-m3 0.578 (API만, https://github.com/reddol18/docflow/issues/160) | 〃, `app/retrieval.py` `NO_MATCH_THRESHOLD` |
 | 시간 제한 | `LLM_TIMEOUT_SECONDS=900` (GPU 없이 CPU) | 〃, `app/llm.py` `local_timeout` |
 | 로그인 | `AUTH_MODES=local` (Keycloak·OIDC 없음) | 〃 |
 | 바깥 송신 | `docflow-egress`의 공인 IP 443 규칙 삭제 → Ollama 11434만 | 〃 |
@@ -35,6 +36,11 @@ sudo bash scripts/offline/build_bundle.sh <저장소> /mnt/e/dev/models /mnt/f/d
     묶음은 OCR 모델을 따로 싣지 않는다. 같은 `Dockerfile` 모델 층이 받은 뒤 대조하고, 하나라도 다르면(빠짐·남음·해시) 빌드가 멈춰 묶음도 만들어지지 않는다.
   - 빌드 출력에 `모델 일치: OCR 모델 파일 N개 = app/models.lock`(캐시면 `모델 층 캐시 사용`), `CONTENTS.txt`에 그 lock의 파일 수·sha256을 적는다.
   - 모델 판을 올리면 `.\scripts\model_lock_refresh.ps1`로 lock을 다시 만들어 커밋한 뒤 묶음을 처음부터 다시 만든다 (`app/` 변경이라 `--refresh`는 거절한다).
+- Ollama 모델(qwen2.5:7b·qwen2.5vl:7b·bge-m3)은 `scripts/offline/ollama_models.lock`(manifest·blob 목록·sha256, #102와 같은 형식)에 고정한다 (https://github.com/reddol18/docflow/issues/160).
+  - 실을 모델도 이 lock의 manifest 줄에서 정해진다. 묶기 전에 모델 폴더를, 묶은 뒤에 `models/ollama-models.tar`를 lock과 견주고, 하나라도 다르면(빠짐·남음·해시) 멈춘다.
+  - 빌드 출력 `Ollama 모델 일치(모델 폴더)`·`Ollama 모델 일치(묶음 tar)`, `CONTENTS.txt` '모델:' 줄에 lock의 파일 수·sha256을 적는다.
+  - 모델을 바꿀 때만 `python3 -I scripts/offline/ollama_model_lock.py write <모델 폴더> scripts/offline/ollama_models.lock library/qwen2.5:7b library/qwen2.5vl:7b library/bge-m3:latest`로 다시 만들어 커밋한다.
+  - `--refresh`는 lock이 바뀌었으면 있는 묶음의 모델 tar를 새 lock과 견주고, 같을 때만 갱신한다 (다르면 처음부터 다시 만든다).
 - 레지스트리 이미지(postgres·qdrant·redis·ollama)는 매니페스트의 다이제스트 그대로 `k3s ctr pull → export`로 넣는다.
   docker save로 넣으면 다이제스트가 바뀌어 kubelet이 받으러 나간다.
 - k3s 설치 스크립트는 그 판의 태그에서 받아(`raw.githubusercontent.com/k3s-io/k3s/<판>/install.sh`) 고정 해시와 견준다. 판을 바꾸면 해시도 바꾼다.
