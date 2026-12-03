@@ -9,15 +9,16 @@
 실험 실행은 이 Windows PC 자원만 쓴다. 맥(colima k3s)은 클라우드 배포를 로컬에서 시험하는 배포 환경이라 실험에 쓰지 않는다
 (2026-11-07 맥에서 Ollama를 띄웠다가 디스크 부족으로 운영 파드가 축출된 뒤 정함). 로컬 모델 채택 측정은 https://github.com/reddol18/docflow/issues/13.
 로컬 모델을 띄우기 전에 모델 폴더 드라이브의 디스크 여유(10GB)를 먼저 확인하고, 모자라면 멈춘다.
-  .\eval\promptfoo\run.ps1 -Local -LocalModel qwen2.5:7b -BaselineFrom ..\work\promptfoo\results_full_20261107.json
+  .\eval\promptfoo\run.ps1 -Work ..\work_synth\w47 -Local -LocalModel qwen2.5:7b -BaselineFrom ..\work_synth\w47\promptfoo\results_gpt41mini_c165.json
                                                 로컬 모델만 돌리고 기준(gpt-4.1-mini·current)은 지난 결과에서 가져온다 — OpenAI 호출 0, 키 불필요
                                                 (https://github.com/reddol18/docflow/issues/13). 기본 후보 '^local-ollama$', 판 '^current$'.
                                                 -Local 필요, -Replay와 같이 못 씀. 걸러진 후보·판이 기준과 겹치면 부르기 전에 멈춘다(plan.py).
-                                                기준 파일은 work 아래 사본을 gate.py에 넘긴다
+                                                기준 파일은 work 아래 사본을 gate.py에 넘긴다. 기준 파일은 지금 current 지시문으로 만든 것이어야 한다 —
+                                                #165 전 파일(results_full_20261107.json·results_gpt41mini.json)은 gate.py가 거부한다 (docs/design.md)
   .\eval\promptfoo\run.ps1 -Work ..\work_synth\w47 ...   다른 work 폴더 (합성 철: eval/synth/to_work.py가 만든 것, 정답도 그 폴더의 gt/review.csv)
   ssh -N -L 18434:127.0.0.1:11434 root@<파드 IP> -p <SSH 포트>        (다른 창에 SSH 터널 — 기본. 이 PC Ollama 11434와 안 겹치게 18434)
   .\eval\promptfoo\run.ps1 -Work ..\work_synth\w47 -Remote http://127.0.0.1:18434/v1 -RemoteModel gemma3:27b `
-                           -BaselineFrom ..\work_synth\w47\promptfoo\results_gpt41mini.json
+                           -BaselineFrom ..\work_synth\w47\promptfoo\results_gpt41mini_c165.json
                                                 원격 OpenAI 호환 서버(런파드 GPU의 Ollama·vLLM) (https://github.com/reddol18/docflow/issues/80).
                                                 대안: 런파드 프록시 https://<pod>-11434.proxy.runpod.net/v1 — 인증 없는 Ollama가 파드가 켜진 동안
                                                 공개되므로 터널을 먼저 쓴다 (위험 수용 https://github.com/reddol18/docflow/issues/144).
