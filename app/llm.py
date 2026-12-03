@@ -520,14 +520,20 @@ def drop_unknown_citations(text, docs):
     return "".join(out), n
 
 
+def doc_contexts(docs, schema=None):
+    """답변에 넘기는 문서마다의 글: '[철/문서] 칸 값 줄 + 본문 앞부분'. 표본 심판(app/judge.py)도 이것을 문맥으로 쓴다
+    (답변 모델이 본 것과 같은 글로 근거 충실도를 잰다)"""
+    schema = schema or fields.SCHEMA
+    lab = fields.labels(schema)
+    return [f"[{cite_key(d['vol'], d['doc_id'])}] " + " / ".join(f"{lab[k]} {(d.get('fields') or {}).get(k, '')}"
+                                                                for k in fields.shown(schema)) + "\n"
+            f"본문 앞부분: {d['body'][:600]}" for d in docs]
+
+
 def answer_messages(question, docs, schema=None):
     """답변에 보낼 메시지 [system, user(문서 목록 블록), user(질문)] (LLM 호출 없음 — 시험이 그대로 본다).
     문서 목록은 <docs-꼬리> 블록에, 질문은 다른 user 메시지에 — 문서에 심어진 문장이 질문으로 읽히지 않게"""
-    schema = schema or fields.SCHEMA
-    lab = fields.labels(schema)
-    ctx = "\n\n".join(
-        f"[{cite_key(d['vol'], d['doc_id'])}] " + " / ".join(f"{lab[k]} {(d.get('fields') or {}).get(k, '')}" for k in fields.shown(schema)) + "\n"
-        f"본문 앞부분: {d['body'][:600]}" for d in docs)
+    ctx = "\n\n".join(doc_contexts(docs, schema))
     q = f"[질문]\n{question}\n\n{ANSWER_REMINDER}"
     return [{"role": "system", "content": ANSWER_PROMPT},
             {"role": "user", "content": "[문서]\n" + fence("docs", ctx, boundary_tag(ctx, q))},

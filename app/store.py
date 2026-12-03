@@ -311,8 +311,31 @@ CREATE TABLE IF NOT EXISTS run_page (vol text NOT NULL, run bigint NOT NULL, pag
 ALTER TABLE ask_request ADD COLUMN IF NOT EXISTS claimed_by text;
 ALTER TABLE ask_request ADD COLUMN IF NOT EXISTS beat timestamptz;
 ALTER TABLE ask_request ADD COLUMN IF NOT EXISTS quota_key text;
-ALTER TABLE ask_request ADD COLUMN IF NOT EXISTS quota_wins jsonb
+ALTER TABLE ask_request ADD COLUMN IF NOT EXISTS quota_wins jsonb;
+ALTER TABLE edits ADD COLUMN IF NOT EXISTS flagged boolean;
+CREATE TABLE IF NOT EXISTS answer_log (
+  id text PRIMARY KEY, ts timestamptz NOT NULL DEFAULT now(), user_id bigint, sampled boolean NOT NULL DEFAULT false,
+  judge_state text, score double precision, judge_model text, judge_version text, judged_at timestamptz);
+CREATE INDEX IF NOT EXISTS answer_log_ts ON answer_log (ts);
+CREATE TABLE IF NOT EXISTS ops_signal (
+  id bigserial PRIMARY KEY, ts timestamptz NOT NULL DEFAULT now(), user_id bigint, kind text NOT NULL,
+  answer_id text, vote smallint, reason text, q text, vol text, doc_id text, rank int);
+CREATE INDEX IF NOT EXISTS ops_signal_ts ON ops_signal (ts);
+CREATE UNIQUE INDEX IF NOT EXISTS ops_signal_vote ON ops_signal (answer_id, user_id) WHERE kind = 'vote';
+CREATE TABLE IF NOT EXISTS judge_alert (
+  week date PRIMARY KEY, reason text NOT NULL, mean double precision NOT NULL, n int NOT NULL, prev_mean double precision,
+  ts timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS eval_feedback (
+  id bigserial PRIMARY KEY, src text NOT NULL, ref text NOT NULL, vol text, state text NOT NULL, type text, q text,
+  relevant text[], user_id bigint, ts timestamptz NOT NULL DEFAULT now(), UNIQUE (src, ref))
 """
+# ↑ 운영 평가 (https://github.com/reddol18/docflow/issues/23 조건 3~6):
+#   edits.flagged = 고칠 때 그 칸에 검토 표시가 있었나 ('표시 없이 고쳐진 비율'). 이 판 이전 행은 NULL — 리포트는 문서의 지금 표시로 본다
+#   answer_log = /ask 답 하나 (글 없음 — id·사용자·시각·표본 여부·심판 점수). 👍/👎가 이 id를 가리킨다
+#   ops_signal = 검색·답변 신호 (vote 👍/👎+이유, click 근거 문서, zero 결과 0건 질의, requery 바로 다시 검색).
+#     reason·q는 사람이 쓴 글이라 민감으로 본다: 로그·감사·추적에 싣지 않고, 원문으로 내보내지 않는다. SIGNAL_KEEP 뒤 지운다
+#   judge_alert = 표본 심판 주간 경보 (주마다 한 행 — 감사·앱 로그는 처음 넣을 때 한 번)
+#   eval_feedback = 사전 평가 후보의 사람 확인 (src edit|down, ref = 철/문서/칸 또는 신호 id). 확인한 행만 내보낸다
 # ↑ vol_run.graph_job·graph_lease·graph_beat = 그래프를 쥔 대기열 작업 id·임대(펜싱 토큰)·마지막 살아 있음 (DB 시계).
 #   다른 임대는 graph_beat가 유휴 시간보다 오래됐을 때만 넘겨받는다. pages_left = 남은 쪽 OCR 수, run_page = 끝낸 쪽 (같은 쪽을
 #   두 번 세지 않게). ask_request.claimed_by·beat = 처리 중인 워커 임대(한 번만 처리), quota_* = 호출 제한 되돌리기용 창
@@ -352,6 +375,7 @@ def init_db():
         migrate_doc_key(c)
     prune_audit()
     prune_budget()
+    prune_signals()
 
 
 LEGACY_COLUMNS = ("docno", "serial", "date", "recipient", "title")  # https://github.com/reddol18/docflow/issues/9 이전 고정 열
@@ -436,6 +460,16 @@ def prune_audit():
     """보존 기간이 지난 감사 로그 행을 지운다 — 시작할 때마다 (배포·재시작). 지운 행 수"""
     with pool.connection() as c:
         return c.execute("DELETE FROM audit WHERE ts < now() - %s::interval", (AUDIT_KEEP,)).rowcount
+
+
+SIGNAL_KEEP = os.environ.get("SIGNAL_KEEP", "180 days")  # 검색·답변 신호(질의·이유 글이 있음)와 답 기록 보존 기간
+
+
+def prune_signals():
+    """보존 기간이 지난 신호·답 기록을 지운다 — 시작할 때마다. 사람 확인을 거친 후보(eval_feedback)는 남긴다"""
+    with pool.connection() as c:
+        n = c.execute("DELETE FROM ops_signal WHERE ts < now() - %s::interval", (SIGNAL_KEEP,)).rowcount
+        return n + c.execute("DELETE FROM answer_log WHERE ts < now() - %s::interval", (SIGNAL_KEEP,)).rowcount
 
 
 def collection_dim(q, name):
@@ -748,12 +782,14 @@ def add_review_times(vol, rows, user_id=None):
 
 
 def add_edits(vol, rows, user_id, source):
-    """수정 이력: rows = [(doc_id, 칸, 이전 값, 새 값)], source = review(검토 제출) | edit(색인 뒤 수정). 한 연결·한 트랜잭션."""
+    """수정 이력: rows = [(doc_id, 칸, 이전 값, 새 값[, 표시])], source = review(검토 제출) | edit(색인 뒤 수정). 한 연결·한 트랜잭션.
+    표시 = 고칠 때 그 칸에 검토 표시가 있었나 (https://github.com/reddol18/docflow/issues/23 조건 3). 없으면 NULL(모름)"""
     if not rows:
         return
     with pool.connection() as c, c.transaction(), c.cursor() as cur:
-        cur.executemany("INSERT INTO edits (vol, doc_id, field, old, new, user_id, source) VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                        [(vol, did, f, old, new, user_id, source) for did, f, old, new in rows])
+        cur.executemany("INSERT INTO edits (vol, doc_id, field, old, new, user_id, source, flagged) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                        [(vol, r[0], r[1], r[2], r[3], user_id, source, r[4] if len(r) > 4 else None) for r in rows])
 
 
 def create_inspection(vol, summary, rows, user_id):
@@ -1286,7 +1322,9 @@ def reset_stages(vol):
 # 남기는 표: usage(비용)·audit(감사)·review_time(작업 시간)·exports(출력 기록) — 개수·시각만 있고 값은 없다
 PURGE_TABLES = ("documents", "edits", "events", "inspection", "inspection_plan", "review_submitters",
                 "doc_stage", "stage_log",  # 단계 기록에는 반려 사유(사람이 쓴 글)가 있다
-                "vol_run", "run_page")  # 실행 행(검토 값이 남을 수 있음) — https://github.com/reddol18/docflow/issues/5
+                "vol_run", "run_page",  # 실행 행(검토 값이 남을 수 있음) — https://github.com/reddol18/docflow/issues/5
+                # 운영 평가 (https://github.com/reddol18/docflow/issues/23): 근거 문서 클릭, 고친 값으로 만든 평가 후보(칸 값이 질의)
+                "ops_signal", "eval_feedback")
 
 
 def purge_volume(vol, delete_thread):

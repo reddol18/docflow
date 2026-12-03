@@ -1180,6 +1180,30 @@ promptfoo eval(`redteam27.yaml`, redteam 생성기·외부 생성 안 씀)이 **
 - **라이선스**: Elastic License 2.0 — 고객 환경에 직접 설치해 쓰는 것은 되고, Phoenix를 관리형 서비스로 남에게 파는 것은 막힌다.
 - **확인 (2026-12-03 이 PC, 맥 아님)**: 같은 22.1.0을 이 PC에서 SQLite·127.0.0.1로 띄워 `/healthz` 200, `app/tracing.py`로 가짜 응답 OpenAI 호출 한 번을 보내 Phoenix REST(`/v1/projects/default/spans`)에서 `ask`(CHAIN)·`ChatCompletion`(LLM) 2개를 되읽음 — 모델·지시문 버전·토큰 120/30·비용 $0.000096·문서 id가 있고, 요청·응답에 넣은 가상 이름은 0건. 이어서 시험 `test_fictional_name_not_in_traces`의 철 처리(3건, 가짜 SDK 응답)를 메모리 exporter와 함께 이 Phoenix로도 보내(저장소 밖 pytest 플러그인으로 exporter를 둘로 나눔) REST로 되읽음: 노드 span run·ocr·split·extract×3·locate×3·read×3·merge×3·validate·index·ask×3·probe, LLM 12개·임베딩 1개, 모두 부모 span 있음. 성공한 LLM 호출은 모두 모델·지시문 버전·토큰·비용·문서 id(추출·판독 `metadata.doc_id`, 답변 `metadata.doc_ids`)가 있고, 가상 실명 0건·`input.value` 0건. 실행: `uv run --no-project --with arize-phoenix==22.1.0 python -m phoenix.server.main serve`(PHOENIX_PORT=16006, PHOENIX_HOST=127.0.0.1, 위 원격 측정 끔 값), 조회 `GET /v1/projects/default/spans?limit=500`. 맥 k3s 배포·Postgres 저장은 아직(배포는 이 PR 밖).
 
+### 운영 평가 (https://github.com/reddol18/docflow/issues/23 조건 3~6, 2026-12-03)
+
+사전 평가(골든셋 #19~#21)가 못 보는 운영 중 품질을 본다. 밖으로 나가는 것은 없다 — 리포트·Phoenix·DB 모두 고객 환경 안, 화면 밖으로는 집계 수치만(조건 7).
+
+**표 (`app/store.py` SCHEMA, 앱 시작 때 만든다 — 따로 돌릴 마이그레이션 없음)**
+- `edits.flagged` (새 칸): 고칠 때 그 칸에 검토 표시가 있었나. 검토 제출(`record_review`)·문서 수정(`_edit_document` — PATCH·단계 승인·검사)이 고치기 전 문서의 `flags`로 채운다(김해는 serial 표시 → docno 칸, `FLAG_FIELD`). 예전 행(NULL)은 문서의 지금 표시로 본다 — 검토 뒤에도 `documents.flags`는 남는다(`flags.refresh`는 기계 표시만 다시 셈).
+- `answer_log`: 답 id(= /ask 요청 id)·사용자·표본 여부·심판 상태(pending/done/refused/none/error/dropped)·점수·심판 모델·지시문 판. 글은 없다.
+- `ops_signal`: 신호(vote·click·zero·requery). 👎 이유(200자)·👎 질문·0건 질의는 민감 — 저장소에만.
+- `judge_alert`: 주마다 한 번만 경보(같은 주를 다시 판정해도 감사·로그를 거듭 쓰지 않게).
+- `eval_feedback`: 사전 평가 후보의 관리자 판정(확인·거절, 확정 질의·정답 문서).
+- 보존: `ops_signal`·`answer_log`는 `SIGNAL_KEEP`(기본 180일) 지나면 앱 시작 때 지움. 철 일괄 삭제(`PURGE_TABLES`)에 `ops_signal`·`eval_feedback`의 그 철 행 포함.
+
+**조건 3 — 칸별 운영 오류율** (`report.field_quality`, `/report`의 `quality`·`/report.csv` 끝 블록): 기간 안에 만든 문서(`documents.created_at`)를 기관·연도로 묶고, 칸마다 ① 오류율 = 사람이 그 칸을 고친 문서(값이 바뀐 `edits`, 검토·완료 뒤 수정 모두, 같은 문서는 한 번) / 문서, ② 표시 없이 고쳐진 비율 = 고칠 때 표시가 없던 칸을 고친 문서 / 문서. `_any`는 칸 하나라도. 기관은 납품 양식의 철 이름 규칙(`volume_id`의 `agency` 무리 — AI Hub 88은 생산기관코드 7자리), 안 맞으면 첫 `-` 앞. 연도는 문서 연도(`documents.year`). #11(검토 수정률·표본 검사 오류율)과 같은 리포트 화면에 표 하나로.
+
+**조건 4 — 검색·답변 신호** (`POST /signals`, Viewer 이상, CSRF·감사 `signal`·분당 60/일 2000): 답변 카드의 👍/👎(+👎 이유, 200자, 👎면 물은 질문도), 결과·근거 문서 링크 클릭(철·문서·순위, 답에서면 답 id), 바로 다시 검색(앞 결과 뒤 30초 안에 아무것도 누르지 않고 다른 질의 — 화면이 판단). 결과 0건은 `/search`가 서버에서 남긴다(화면이 보낼 필요 없음). 👍/👎·답 클릭은 **자기 답만**(`answer_log.user_id`, 아니면 404), 같은 답에 다시 누르면 앞 표를 바꾼다. 감사에는 종류·👍/👎·글자 수·순위만.
+
+**조건 5 — 표본 심판** (`app/judge.py`): 워커가 답을 낸 뒤(`worker.ask`) 근거가 있는 답의 `JUDGE_SAMPLE_RATE`(기본 0.05)를 뽑아 심판 스레드 하나(대기 20건, 넘치면 `dropped`)에 넘긴다 — 요청 경로 밖, 심판 실패·답 기록 실패는 서버 로그 한 줄(예외 종류만)이고 답은 그대로. 채점은 Ragas Faithfulness와 같은 식: '모른다' 답 확인(custom.refusal) → 진술 나누기 → 문맥에 기대 진술마다 0/1 → 점수 = 뒷받침 / 진술. 지시문은 사전 평가 심판과 **글자까지 같은** ko-3(`app/judge_prompts_ko.yaml` — `eval/`은 이미지에 없어 앱 쪽에 같은 내용을 두고 `tests/test_judge.py`가 같은지 본다). 문맥은 답변 모델이 본 문서 글 그대로(`llm.doc_contexts`). 심판은 로컬 모델만: `JUDGE_BASE_URL`(OpenAI 호환, 클러스터 안 주소만 — `llm.internal_host`)·`JUDGE_MODEL` 둘 다 있을 때만 켜짐. 점수는 DB(`answer_log`)와, 추적이 켜져 있으면 그 답의 `ask` span에 Phoenix 점수(`POST /v1/span_annotations`, 이름 `faithfulness`, LLM, 점수·pass/fail)로. 심판 호출 자체도 LLM span(kind `judge`)·사용량(`usage` kind judge, 비용 0)에 남는다. 확인(2026-12-03 이 PC): Phoenix 22.1.0을 127.0.0.1로 띄워 `tracing.span("ask")` 하나를 보내고 `tracing.annotate`로 점수를 붙인 뒤 `GET /v1/projects/default/span_annotations?span_ids=…`로 되읽음 — 이름 faithfulness·LLM·점수·판정이 그 span id에 붙어 있음.
+- **경보**: 주(KST 월요일)마다 점수 평균이 `JUDGE_BASELINE`(0.8) 아래이거나 지난주보다 `JUDGE_DROP`(0.10 = 10%p) 넘게 떨어지면. 표본 20건 미만 주는 판정하지 않고, 지난주가 20건 미만이면 하락 비교를 하지 않는다. 경보는 리포트 화면 맨 위 경고·감사(`judge_alert`/`alert`, 주·평균·건수·까닭)·서버 로그 `[judge] 경고` 한 줄 — 바깥 알림 없음. 판정은 심판이 점수를 낼 때와 리포트를 열 때 한다. 경보 행·감사는 **끝난 주**만(진행 중인 주는 화면에 '(진행 중)' 판정만 — 주중 일부 값으로 굳지 않게). 리포트의 켜짐·비율은 API 설정이 아니라 최근 14일 `answer_log` 기록으로 본다(심판 주소는 워커에만).
+- 👍/👎는 같은 사람·같은 답에 한 행(유일 색인 `ops_signal_vote`, 다시 누르면 그 행을 바꿈 — id 그대로라 관리자 판정이 따라간다). 임대를 잃고 다시 처리한 답은 `answer_log`에 처음 들어간 것만 심판에 넘긴다. 답 기록이 실패하면 응답에 `answer_id`를 싣지 않는다.
+
+**조건 6 — 사전 평가 되먹임** (`/feedback` 화면, 관리자만): 후보 = 사람이 고친 검색 칸(스키마 `search.keyword` 중 고칠 수 있는 칸)의 마지막 값(그 문서를 찾는 질의, 문서번호 칸이면 '정확 조회', 아니면 '주제') + 👎 받은 질문. 관리자가 질의를 고쳐 쓰고(이름 지우기)·정답 doc_id를 정해 확인하거나 거절한다. 서버는 화면이 보낸 원래 값을 믿지 않고 후보를 다시 찾는다, 정답 doc_id는 색인에 있어야 한다. `GET /feedback/export.jsonl`은 확인한 것만 `eval/data/search_queries.jsonl`과 같은 칸(id `ops<번호>`·type·q·relevant·answer 빈칸·must_cite 빈 목록·checked)으로 — `eval/search_score.py`가 그대로 읽는다(정답 없으면 '답 없음'). 고객 환경 안 사전 평가용이라 질의 글이 있다.
+
+**맥 배포 때**: 표는 앱 시작 때 생긴다. 심판은 env가 없으면 꺼져 있다(신호·오류율·후보는 심판 없이 돈다). 켜려면 워커에 `JUDGE_BASE_URL`·`JUDGE_MODEL`(필요하면 `JUDGE_API_KEY_FILE`·`JUDGE_SAMPLE_RATE`·`JUDGE_BASELINE`·`JUDGE_DROP`·`JUDGE_TIMEOUT_SECONDS`) + 워커 → 심판 모델 NetworkPolicy. 경보 판정·리포트는 API도 `JUDGE_BASELINE`·`JUDGE_DROP`을 읽으므로 바꾸면 API에도 같은 값.
+
 ## 6. 한계 (지금)
 - 정답은 PoC와 같은 김해 7개 철 164건뿐. 외부 양식은 20쪽(9건)만 확인했었다.
 - 쪽 이미지에 실명·서명·직인이 있다. 이미지·OCR 결과는 맥 클러스터 PVC와 `work/`(git 제외)에만 둔다.

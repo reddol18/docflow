@@ -58,8 +58,10 @@ def ask_inline(monkeypatch):
     돌린다 — 경로의 검증·호출 제한·예산 503·응답 모양을 그대로 본다. 실제 대기열·DB를 거치는 것은 test_queue_app_pg"""
     from types import SimpleNamespace
 
-    from app import jobqueue, runs, worker
+    from app import jobqueue, judge, runs, worker
     rows = {}
+    # 답 기록·표본 심판(answer_log)은 DB가 있어야 한다 — 이 고정은 DB 없이 돌므로 건너뛴다 (실제 경로는 test_opseval_pg)
+    monkeypatch.setattr(judge, "after_answer", lambda *a, **k: False)
 
     def new(req_id, user, q, yf, yt, quota_key=None, quota_wins=None):
         rows[req_id] = {"id": req_id, "user_id": getattr(user, "id", None), "username": getattr(user, "username", None),

@@ -436,6 +436,10 @@ spec:
         # 운영 추적 → Phoenix (app/tracing.py, k8s/phoenix.yaml). 빼면 꺼짐. 호스트는 클러스터 안만 (공인 주소면 시작할 때 멈춤).
         # Phoenix가 없거나 죽어도 앱은 그대로 — 추적만 빠지고 서버 로그에 한 줄. 워커도 같은 값
         - {name: TRACE_OTLP_ENDPOINT, value: "http://phoenix.phoenix.svc.cluster.local:6006/v1/traces"}
+        # 표본 심판 경보 기준 (app/judge.py) — 리포트를 열 때도 판정하므로 워커의 JUDGE_BASELINE·JUDGE_DROP을 바꾸면 여기도 같은 값.
+        # 심판 모델 주소(JUDGE_BASE_URL)는 워커에만 — 리포트의 켜짐·비율은 기록(answer_log)으로 본다
+        # - {name: JUDGE_BASELINE, value: "0.8"}
+        # - {name: JUDGE_DROP, value: "0.10"}
         - {name: PYTHONUNBUFFERED, value: "1"}
         - {name: HOME, value: /home/app}  # 아래 emptyDir (루트 파일시스템이 읽기 전용이라 홈 아래 캐시도 여기에)
         # 인증 (app/auth.py 머리말). 설치 환경마다: local / oidc / local,oidc
@@ -545,6 +549,13 @@ spec:
         - {name: DAILY_QUERY_BUDGET_USD, value: "0.6"}
         - {name: LLM_PROVIDER, value: "openai"}  # API와 같게 (LLM 설정을 바꾸면 두 곳 다)
         - {name: TRACE_OTLP_ENDPOINT, value: "http://phoenix.phoenix.svc.cluster.local:6006/v1/traces"}  # API와 같게 (app/tracing.py)
+        # 표본 심판 (app/judge.py, https://github.com/reddol18/docflow/issues/23 조건 5). 없으면 꺼짐 — 신호·오류율은 심판 없이 돈다.
+        # 켤 때: 클러스터 안 OpenAI 호환 로컬 모델 주소 + 모델 이름, 워커 → 그 모델 NetworkPolicy. 경보 기준을 바꾸면 API에도 같은 값
+        # - {name: JUDGE_BASE_URL, value: "http://<심판 모델 서비스>.<네임스페이스>.svc.cluster.local:11434/v1"}
+        # - {name: JUDGE_MODEL, value: "<모델 이름>"}
+        # - {name: JUDGE_SAMPLE_RATE, value: "0.05"}   # 답의 5%
+        # - {name: JUDGE_BASELINE, value: "0.8"}       # 주간 평균이 이 아래면 경고
+        # - {name: JUDGE_DROP, value: "0.10"}          # 지난주보다 10%p 넘게 떨어지면 경고
         - {name: AUTH_MODES, value: "local"}  # 앱 모듈을 불러올 때 읽는다 (워커는 로그인 경로를 쓰지 않음)
         - {name: PYTHONUNBUFFERED, value: "1"}
         - {name: HOME, value: /home/app}

@@ -211,7 +211,13 @@ def test_csrf():
 ADMIN_ROUTES = {("POST", "/volumes/{vol}/pages"), ("POST", "/volumes/{vol}/run"), ("POST", "/volumes/{vol}/resume"),
                 ("GET", "/export.xlsx"), ("DELETE", "/volumes/{vol}"),  # 납품 출력·일괄 삭제 (https://github.com/reddol18/docflow/issues/12)
                 ("GET", "/export/errors.xlsx"),  # 검수 오류목록 (https://github.com/reddol18/docflow/issues/88)
-                ("GET", "/export/kinds.xlsx")}  # 종류별 목록 (https://github.com/reddol18/docflow/issues/90)
+                ("GET", "/export/kinds.xlsx"),  # 종류별 목록 (https://github.com/reddol18/docflow/issues/90)
+                # 사전 평가 되먹임 — 👎 이유·질문 글이 보인다 (https://github.com/reddol18/docflow/issues/23 조건 6)
+                ("GET", "/feedback/candidates"), ("POST", "/feedback/decide"), ("GET", "/feedback/export.jsonl")}
+# 보기 권한도 쓰는 경로 — 업무 데이터(문서·검토)는 바꾸지 않고, 검색·답변 화면 신호만 남긴다
+# (https://github.com/reddol18/docflow/issues/23 조건 4).
+# 검색하는 사람이 대부분 보기 권한이라 막으면 👍/👎·클릭이 남지 않는다. 그 대신 자기 답에만, 호출 제한·길이 제한·감사
+VIEWER_WRITES = {("POST", "/signals")}
 
 
 def _roles(dependant):
@@ -243,6 +249,8 @@ def test_every_route_has_role(main_app):
         for m in r.methods:
             if (m, r.path) in ADMIN_ROUTES:
                 assert need == "admin", (m, r.path)
+            elif (m, r.path) in VIEWER_WRITES:
+                assert need == "viewer", (m, r.path)
             elif m not in auth.SAFE_METHODS:
                 assert auth.role_at_least(need, "reviewer"), f"{m} {r.path}: 바꾸는 요청인데 {need}"
 
@@ -278,7 +286,7 @@ def test_role_and_csrf_enforced(main_app, monkeypatch):
     c = TestClient(app)
     for r in routes:
         for m in r.methods - set(auth.SAFE_METHODS):
-            if r.path in auth.PUBLIC:
+            if r.path in auth.PUBLIC or (m, r.path) in VIEWER_WRITES:
                 continue
             res = c.request(m, _url(r.path), headers={"authorization": "Bearer v"})
             assert res.status_code == 403, f"viewer {m} {r.path} → {res.status_code}"
