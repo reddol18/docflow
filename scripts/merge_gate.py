@@ -31,9 +31,16 @@ commit status `docflow/review-gate` (https://github.com/reddol18/docflow/issues/
   판정만 하는 호출에서는 올리지 않으므로 웹 화면·`gh pr merge`로 승인 없이 병합할 수 없다.
   판정이 거부인데 head에 이미 success가 있으면(그 뒤 근거가 바뀜) 같은 context에 failure를 올려 덮는다.
   success를 올린 뒤 병합하지 못하고 끝나면(종료 코드 2) failure로 덮는다 — 남은 success로 웹 화면 병합이 열리지 않게.
+원본 클론 pull (https://github.com/reddol18/docflow/issues/205, W49 회고 A):
+  --sync-clone  --merge로 병합한 뒤 원본 클론이 main이고 `git status --porcelain`이 비었을 때만 `git pull --ff-only`.
+                아니면 pull하지 않고 낯선 파일을 보이고 종료 코드 3 (병합 자체는 끝났다).
+  --clone-status  원본 클론이 깨끗한지 한 줄로 보인다(merge.ps1 -DryRun). 알리기만 하고 판정·종료 코드는 바꾸지 않는다.
+  원본 클론은 이 파일이 든 저장소의 주 작업 트리 — `git worktree list --porcelain`의 첫 항목(git이 늘 주 작업 트리를 먼저
+  보인다). 워크트리에서 돌려도 원본 클론을 가리키고, .git 폴더 위치(--separate-git-dir)와도 상관없다.
 한계: 흔적의 내용이 참인지는 모른다 (weekly_metrics와 같음).
 종료 코드: 0 통과(--merge면 병합함), 1 빠진 흔적,
-           2 병합할 수 없음(이미 병합·닫힘·초안, --expect-head와 head 다름, 가리킨 이슈가 없음, gh 오류 등 — 메시지를 본다).
+           2 병합할 수 없음(이미 병합·닫힘·초안, --expect-head와 head 다름, 가리킨 이슈가 없음, gh 오류 등 — 메시지를 본다),
+           3 병합은 했지만 원본 클론을 pull하지 않음(--sync-clone: 낯선 파일·main 아님·git 오류).
 """
 import argparse
 import datetime as dt
@@ -282,18 +289,100 @@ def run(n, merge=False, expect_head=None):
     return 0
 
 
+# ---- 원본 클론 pull (https://github.com/reddol18/docflow/issues/205)
+
+CLONE_BRANCH = "main"
+NOT_PULLED = 3  # 병합은 했지만 원본 클론을 pull하지 않음
+
+
+def git(*args):
+    return wm.sh("git", *args)
+
+
+def origin_clone(start=None):
+    """원본 클론(주 작업 트리) 경로. `git worktree list --porcelain`의 첫 항목 — 워크트리에서 불러도 원본 클론이다"""
+    start = Path(start) if start else Path(__file__).resolve().parent.parent
+    first = git("-C", str(start), "worktree", "list", "--porcelain").strip().split("\n\n", 1)[0].splitlines()
+    if not first or not first[0].startswith("worktree ") or "bare" in first:
+        raise Stop(f"원본 클론(주 작업 트리)을 찾지 못함: {start}")
+    return Path(first[0][len("worktree "):])
+
+
+def clone_state(clone):
+    """→ (브랜치 이름, 분리된 HEAD면 "HEAD"), `git status --porcelain` 줄 목록(untracked는 파일마다)"""
+    branch = git("-C", str(clone), "rev-parse", "--abbrev-ref", "HEAD").strip()
+    out = git("-c", "core.quotepath=false", "-C", str(clone), "status", "--porcelain", "--untracked-files=all")
+    return branch, [ln for ln in out.splitlines() if ln.strip()]
+
+
+def clone_problems(branch, dirty):
+    """pull하면 안 되는 이유 목록 (비면 깨끗함)"""
+    bad = [] if branch == CLONE_BRANCH else [f"브랜치가 {CLONE_BRANCH}가 아님 ({branch})"]
+    return bad + ([f"변경·낯선 파일 {len(dirty)}개"] if dirty else [])
+
+
+def show_clone_status(clone=None):
+    """-DryRun용 한 줄 (알리기만 — 판정·종료 코드와 상관없음)"""
+    try:
+        clone = clone or origin_clone()
+        branch, dirty = clone_state(clone)
+    except (SystemExit, Stop) as e:
+        print(f"원본 클론: 확인하지 못함 — {e}")
+        return
+    bad = clone_problems(branch, dirty)
+    if not bad:
+        print(f"원본 클론: 깨끗함 ({clone}, {branch}) — 병합 뒤 pull한다")
+        return
+    print(f"원본 클론: 깨끗하지 않음 ({clone}) — {'; '.join(bad)}. 이대로면 병합 뒤 pull하지 않고 멈춘다")
+    for ln in dirty:
+        print(f"    {ln}")
+
+
+def sync_clone(clone=None):
+    """병합 뒤 원본 클론이 main이고 깨끗할 때만 `git pull --ff-only` → 0, 아니면 pull하지 않고 NOT_PULLED"""
+    done = "병합 자체는 이미 끝났습니다."
+    try:
+        clone = clone or origin_clone()
+        branch, dirty = clone_state(clone)
+    except (SystemExit, Stop) as e:
+        print(f"원본 클론을 확인하지 못해 pull하지 않습니다: {e}\n{done} 원본 클론을 확인한 뒤 손으로 pull하세요.")
+        return NOT_PULLED
+    bad = clone_problems(branch, dirty)
+    if bad:
+        print(f"원본 클론 {clone}을 pull하지 않습니다: {'; '.join(bad)}")
+        for ln in dirty:
+            print(f"    {ln}")
+        print(f"{done} 위 파일을 누가 썼는지 확인하고 치운 뒤 손으로 `git pull --ff-only` 하세요.")
+        return NOT_PULLED
+    try:
+        out = git("-C", str(clone), "pull", "--ff-only")
+    except SystemExit as e:
+        print(f"원본 클론 pull 실패: {e}\n{done}")
+        return NOT_PULLED
+    print(f"원본 클론 pull함 ({clone}, {branch}): {out.strip().splitlines()[-1] if out.strip() else ''}")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("pr", type=int)
     ap.add_argument("--merge", action="store_true", help="흔적이 다 있으면 판정한 head 그대로 squash 병합")
     ap.add_argument("--expect-head", help="사용자가 확인한 head 커밋. 지금 head가 다르면 거부(종료 코드 2)")
+    ap.add_argument("--sync-clone", action="store_true",
+                    help="--merge로 병합한 뒤 원본 클론이 main이고 깨끗할 때만 pull (아니면 종료 코드 3)")
+    ap.add_argument("--clone-status", action="store_true", help="원본 클론이 깨끗한지 보이기만 (판정과 상관없음)")
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
     try:
-        return run(a.pr, a.merge, a.expect_head)
+        code = run(a.pr, a.merge, a.expect_head)
     except Stop as e:
         print(f"병합하지 않습니다: {e}")
         return 2
+    if a.clone_status:
+        show_clone_status()
+    if a.sync_clone and a.merge and code == 0:
+        return sync_clone()
+    return code
 
 
 if __name__ == "__main__":
