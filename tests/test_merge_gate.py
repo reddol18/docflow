@@ -516,3 +516,139 @@ def test_unknown_check_failure_in_summary_blocks(v):
     """C1: CHECKS·REPORT_ONLY에 없는 검사가 실패면 표시가 어떻든 거부"""
     body = CHECK_OK.replace("| trivy | 통과 | 9 |", REPORT_ROW.format(v))
     assert missing(make_pr(body=body)) == ["로컬 검사"]
+
+
+# ---- 병합 뒤 원본 클론 pull (https://github.com/reddol18/docflow/issues/205). 가짜 저장소: 임시 폴더의 bare 원격 + 클론
+
+def g(cwd, *args):
+    """시험용 git (사용자 설정·서명·훅에 흔들리지 않게)"""
+    return mg.wm.sh("git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", *args).strip()
+
+
+@pytest.fixture(autouse=True)
+def _no_git_env(monkeypatch):
+    """hook 안이나 GIT_DIR가 걸린 셸에서 돌려도 git -C <임시 폴더>가 실제 저장소를 건드리지 않게"""
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        monkeypatch.delenv(k, raising=False)
+
+
+@pytest.fixture
+def fake_repo(tmp_path):
+    """bare 원격 + 원본 클론(main, 원격 추적). 원격에는 클론보다 커밋 하나가 더 있다 → pull할 것이 있다"""
+    remote, clone, other = tmp_path / "remote.git", tmp_path / "clone", tmp_path / "other"
+    mg.wm.sh("git", "init", "-q", "--bare", "-b", "main", str(remote))
+    mg.wm.sh("git", "clone", "-q", str(remote), str(clone))
+    g(clone, "symbolic-ref", "HEAD", "refs/heads/main")  # 빈 저장소 클론: init.defaultBranch와 상관없이 main
+    (clone / "a.txt").write_text("1\n", encoding="utf-8")
+    g(clone, "add", "a.txt")
+    g(clone, "commit", "-q", "-m", "처음")
+    g(clone, "push", "-q", "-u", "origin", "main")
+    mg.wm.sh("git", "clone", "-q", str(remote), str(other))
+    (other / "b.txt").write_text("병합된 PR\n", encoding="utf-8")
+    g(other, "add", "b.txt")
+    g(other, "commit", "-q", "-m", "병합 (#1)")
+    g(other, "push", "-q", "origin", "main")
+    return clone, g(other, "rev-parse", "HEAD")
+
+
+def test_non_git_error_after_merge_is_not_pulled(fake_repo, monkeypatch, capsys):
+    """git이 아닌 예외(인코딩 오류·git 없음)도 3 — 병합은 끝났으니 1(거부)로 보이면 안 된다"""
+    clone, _ = fake_repo
+    def boom(*a):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "시험")
+    monkeypatch.setattr(mg, "git", boom)
+    assert mg.sync_clone(clone) == mg.NOT_PULLED
+    assert "병합 자체는 이미 끝났습니다" in capsys.readouterr().out
+
+
+def test_clean_clone_is_pulled(fake_repo, capsys):
+    clone, merged = fake_repo
+    assert mg.sync_clone(clone) == 0
+    assert g(clone, "rev-parse", "HEAD") == merged
+    assert "원본 클론 pull함" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("dirty", ["untracked", "modified"])
+def test_dirty_clone_is_not_pulled(fake_repo, capsys, dirty):
+    clone, merged = fake_repo
+    before = g(clone, "rev-parse", "HEAD")
+    if dirty == "untracked":
+        (clone / "sub").mkdir()
+        (clone / "sub" / "낯선.txt").write_text("서브에이전트가 잘못 씀\n", encoding="utf-8")
+        shown = "?? sub/낯선.txt"  # 폴더가 아니라 파일마다, 한글 이름 그대로
+    else:
+        (clone / "a.txt").write_text("고침\n", encoding="utf-8")
+        shown = " M a.txt"
+    assert mg.sync_clone(clone) == mg.NOT_PULLED
+    assert g(clone, "rev-parse", "HEAD") == before != merged  # pull하지 않음
+    out = capsys.readouterr().out
+    assert shown in out and "병합 자체는 이미 끝났습니다" in out and "pull하지 않습니다" in out
+
+
+def test_clone_not_on_main_is_not_pulled(fake_repo, capsys):
+    clone, merged = fake_repo
+    g(clone, "checkout", "-q", "-b", "feat")
+    assert mg.sync_clone(clone) == mg.NOT_PULLED
+    assert g(clone, "rev-parse", "main") != merged
+    assert "브랜치가 main가 아님 (feat)" in capsys.readouterr().out
+
+
+def test_origin_clone_from_worktree_is_main_worktree(fake_repo):
+    clone, _ = fake_repo
+    wt = clone.parent / "wt"
+    g(clone, "worktree", "add", "-q", "-b", "fix", str(wt))
+    assert mg.origin_clone(wt).resolve() == clone.resolve()
+    assert mg.origin_clone(clone).resolve() == clone.resolve()
+    # 워크트리에 쓴 파일은 원본 클론을 더럽히지 않는다 (워크트리 폴더가 원본 클론 밖에 있을 때)
+    (wt / "c.txt").write_text("x\n", encoding="utf-8")
+    assert mg.clone_state(clone) == ("main", [])
+
+
+def test_merge_sync_clone_pulls_only_after_merge(monkeypatch, capsys, fake_repo):
+    clone, merged = fake_repo
+    monkeypatch.setattr(mg, "origin_clone", lambda start=None: clone)
+    code, fake = run(monkeypatch, make_pr(), PLAIN, "--merge", "--sync-clone")
+    assert code == 0 and len(fake.merges) == 1 and g(clone, "rev-parse", "HEAD") == merged
+    # 판정 거부면 병합도 pull도 없다
+    g(clone, "reset", "-q", "--hard", "HEAD~1")
+    before = g(clone, "rev-parse", "HEAD")
+    code, fake = run(monkeypatch, make_pr(comments=(SPEC,)), PLAIN, "--merge", "--sync-clone")
+    assert code == 1 and not fake.merges and g(clone, "rev-parse", "HEAD") == before
+    # 낯선 파일이 있으면 병합은 하고 pull은 하지 않는다 (종료 코드 3)
+    (clone / "낯선.txt").write_text("x\n", encoding="utf-8")
+    code, fake = run(monkeypatch, make_pr(), PLAIN, "--merge", "--sync-clone")
+    assert code == mg.NOT_PULLED and len(fake.merges) == 1 and g(clone, "rev-parse", "HEAD") == before
+    assert "병합함:" in capsys.readouterr().out
+
+
+def test_merge_without_sync_clone_touches_no_clone(monkeypatch):
+    called = []
+    monkeypatch.setattr(mg, "git", lambda *a: called.append(a))
+    code, fake = run(monkeypatch, make_pr(), PLAIN, "--merge")
+    assert code == 0 and len(fake.merges) == 1 and called == []
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_dry_run_clone_status_is_informational(monkeypatch, capsys, fake_repo, dirty):
+    clone, merged = fake_repo
+    monkeypatch.setattr(mg, "origin_clone", lambda start=None: clone)
+    if dirty:
+        (clone / "낯선.txt").write_text("x\n", encoding="utf-8")
+    for pr, want in ((make_pr(), 0), (make_pr(comments=(SPEC,)), 1)):  # 통과·거부 판정을 바꾸지 않는다
+        code, fake = run(monkeypatch, pr, PLAIN, "--clone-status")
+        out = capsys.readouterr().out
+        assert code == want and not fake.merges
+        assert ("원본 클론: 깨끗하지 않음" in out and "?? 낯선.txt" in out) if dirty else "원본 클론: 깨끗함" in out
+    assert g(clone, "rev-parse", "HEAD") != merged  # 보이기만, pull하지 않음
+
+
+def test_clone_status_error_is_reported_not_raised(monkeypatch, capsys):
+    def boom(*a):
+        raise SystemExit("git worktree 실패: not a git repository")
+    monkeypatch.setattr(mg, "git", boom)
+    code, _ = run(monkeypatch, make_pr(), PLAIN, "--clone-status")
+    assert code == 0 and "원본 클론: 확인하지 못함" in capsys.readouterr().out
+    code, fake = run(monkeypatch, make_pr(), PLAIN, "--merge", "--sync-clone")
+    assert code == mg.NOT_PULLED and len(fake.merges) == 1
+    assert "병합 자체는 이미 끝났습니다" in capsys.readouterr().out

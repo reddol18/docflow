@@ -17,7 +17,12 @@ commit status `docflow/review-gate`(https://github.com/reddol18/docflow/issues/8
 계약 리뷰 · 버그 리뷰 결과 댓글(댓글·리뷰 한 글 안에 이름과 '| 지적 | 반영 |' 표, 코드 없는 PR은 면제) ·
 관련 이슈 보안 영향 칸에 체크가 있거나 그 이슈를 외부인이 열었으면 보안 리뷰 결과 댓글.
 묻고 병합할 때는 처음 판정한 head를 --expect-head로 넘긴다: 그 사이 push가 있으면 병합하지 않는다.
-종료 코드: 0 통과(병합함 / -DryRun이면 확인만), 1 빠진 흔적·취소, 2 병합할 수 없음(이미 병합·닫힘·초안, head 바뀜, 없는 이슈 등).
+병합한 뒤(-Yes·묻고 y) 원본 클론(main 고정, 이 저장소의 주 작업 트리 — 워크트리에서 돌려도 같다)이 main이고
+`git status --porcelain`이 비었을 때만 `git pull --ff-only`를 한다. 아니면 pull하지 않고 낯선 파일을 보이고 종료 코드 3으로
+멈춘다 — 병합 자체는 끝났다 (https://github.com/reddol18/docflow/issues/205, W49 회고 A). -DryRun은 원본 클론이 깨끗한지 미리
+한 줄로 보인다(알리기만, 판정과 상관없음). 판정·pull은 모두 `scripts/merge_gate.py`(--sync-clone·--clone-status).
+종료 코드: 0 통과(병합함·원본 클론 pull함 / -DryRun이면 확인만), 1 빠진 흔적·취소, 2 병합할 수 없음(이미 병합·닫힘·초안,
+head 바뀜, 없는 이슈 등), 3 병합은 했지만 원본 클론을 pull하지 않음(낯선 파일·main 아님·git 오류).
 #>
 param(
     [Parameter(Mandatory = $true)][int]$PR,
@@ -32,10 +37,12 @@ $env:PYTHONUTF8 = "1"
 $code = 1
 try {
     if ($Yes -and -not $DryRun) {
-        uv run --quiet --no-project python -I $py $PR --merge  # 판정 한 번, 판정한 head 그대로 병합
+        uv run --quiet --no-project python -I $py $PR --merge --sync-clone  # 판정 한 번, 판정한 head 그대로 병합, 원본 클론 pull
         $code = $LASTEXITCODE
     } else {
-        $out = @(uv run --quiet --no-project python -I $py $PR)
+        $more = @()
+        if ($DryRun) { $more = @("--clone-status") }  # 원본 클론이 깨끗한지 미리 (판정과 상관없음)
+        $out = @(uv run --quiet --no-project python -I $py $PR @more)
         $code = $LASTEXITCODE
         $out | ForEach-Object { Write-Host $_ }
         $head = ($out | Where-Object { $_ -match "^head ([0-9a-f]{40})," } | Select-Object -First 1) -replace "^head ([0-9a-f]{40}),.*", '$1'
@@ -47,7 +54,7 @@ try {
             Write-Host "판정 출력에서 head 커밋을 찾지 못했습니다. 병합하지 않습니다." -ForegroundColor Red
             $code = 2
         } elseif ((Read-Host "PR #$PR (head $($head.Substring(0, 7)))을 squash 병합할까요? (y/N)") -eq "y") {
-            uv run --quiet --no-project python -I $py $PR --merge --expect-head $head
+            uv run --quiet --no-project python -I $py $PR --merge --expect-head $head --sync-clone
             $code = $LASTEXITCODE
         } else {
             Write-Host "취소했습니다."
