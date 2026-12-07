@@ -344,7 +344,7 @@ def sync_clone(clone=None):
     try:
         clone = clone or origin_clone()
         branch, dirty = clone_state(clone)
-    except (SystemExit, Stop) as e:
+    except (SystemExit, Exception) as e:  # git 없음·인코딩 오류도 — 병합은 끝났으니 1(거부)로 보이면 안 된다
         print(f"원본 클론을 확인하지 못해 pull하지 않습니다: {e}\n{done} 원본 클론을 확인한 뒤 손으로 pull하세요.")
         return NOT_PULLED
     bad = clone_problems(branch, dirty)
@@ -355,8 +355,8 @@ def sync_clone(clone=None):
         print(f"{done} 위 파일을 누가 썼는지 확인하고 치운 뒤 손으로 `git pull --ff-only` 하세요.")
         return NOT_PULLED
     try:
-        out = git("-C", str(clone), "pull", "--ff-only")
-    except SystemExit as e:
+        out = git("-C", str(clone), "pull", "--ff-only", "origin", "main")  # upstream 설정에 기대지 않는다
+    except (SystemExit, Exception) as e:
         print(f"원본 클론 pull 실패: {e}\n{done}")
         return NOT_PULLED
     print(f"원본 클론 pull함 ({clone}, {branch}): {out.strip().splitlines()[-1] if out.strip() else ''}")

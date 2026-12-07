@@ -526,6 +526,13 @@ def g(cwd, *args):
                     "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", *args).strip()
 
 
+@pytest.fixture(autouse=True)
+def _no_git_env(monkeypatch):
+    """hook 안이나 GIT_DIR가 걸린 셸에서 돌려도 git -C <임시 폴더>가 실제 저장소를 건드리지 않게"""
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        monkeypatch.delenv(k, raising=False)
+
+
 @pytest.fixture
 def fake_repo(tmp_path):
     """bare 원격 + 원본 클론(main, 원격 추적). 원격에는 클론보다 커밋 하나가 더 있다 → pull할 것이 있다"""
@@ -543,6 +550,16 @@ def fake_repo(tmp_path):
     g(other, "commit", "-q", "-m", "병합 (#1)")
     g(other, "push", "-q", "origin", "main")
     return clone, g(other, "rev-parse", "HEAD")
+
+
+def test_non_git_error_after_merge_is_not_pulled(fake_repo, monkeypatch, capsys):
+    """git이 아닌 예외(인코딩 오류·git 없음)도 3 — 병합은 끝났으니 1(거부)로 보이면 안 된다"""
+    clone, _ = fake_repo
+    def boom(*a):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "시험")
+    monkeypatch.setattr(mg, "git", boom)
+    assert mg.sync_clone(clone) == mg.NOT_PULLED
+    assert "병합 자체는 이미 끝났습니다" in capsys.readouterr().out
 
 
 def test_clean_clone_is_pulled(fake_repo, capsys):
