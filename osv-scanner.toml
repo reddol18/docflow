@@ -40,3 +40,143 @@ reason = "glob 13.0.7 ignore 패턴 brace 제한 없음(14.0.6 메이저에서 �
 id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-01-04
 reason = "minimatch 10.2.6 escape 결과 불일치(11.0.8 메이저에서 고침): frontend dev(eslint)·promptfoo 하네스 lock에만, 이미지에 없음. promptfoo 쪽은 0.127.x로 올려 없앰, frontend는 eslint 갱신 때 https://github.com/reddol18/docflow/issues/191"
+# 2026-12-08 새 권고 — main에서도 check osv가 실패해 모든 PR 병합이 막힘. 2026-12-08 사용자 결정: 잠정 수용(만료 2026-12-20, W51 끝),
+# 실제로 올리는 일은 https://github.com/reddol18/docflow/issues/207 (filelock 4.3.0, promptfoo overrides). 만료 전에 못 고치면 그때 다시 판단.
+# filelock 31건: 모두 같은 파일시스템을 쓰는 다른 로컬 사용자·프로세스가 잠금 파일·폴더를 심거나 바꿔야 하는 경합·DoS(CVSS 최대 4.7).
+#   docflow 컨테이너는 한 앱 사용자만 쓰고 잠금 폴더를 다른 주체와 나누지 않는다. eval/answer는 개발 PC 전용.
+[[IgnoredVulns]]
+id = "GHSA-22wc-j8c9-7gxg"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-386w-3w6q-9c53"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-57mc-wxv7-332q"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-5qxg-3g64-7g62"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-69rv-9gxw-r2jh"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-6hxh-7x44-pwfg"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-6w8w-m5rc-xhvp"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-7mx6-8qvh-pvc4"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-8f2v-28m2-26xx"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-8gxc-gmm5-cjc4"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-c7vg-7rqj-fjhq"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-cx2x-xp53-fq3w"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-f37p-fqrx-f498"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-f65c-c2qh-wf3m"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-fff3-xpx8-wvvv"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-fmp2-7mgr-gp5h"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-gqj6-5294-r46r"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-gvhc-qmqx-22pq"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-h4mc-mqxc-5vrm"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-hjx8-83j4-9x3q"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-j77v-qg7h-37qr"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-jcf5-mpj4-xfg8"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-jcqr-c9r9-vgjh"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-jw9g-h6rh-jp8v"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-q5j8-xrw5-8mhf"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-qg3h-xpfc-449f"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-qhq2-c99f-cqjv"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-v72p-9mx4-gh3c"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-vggp-mrgc-7g8j"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-x3f4-g3q6-f985"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-x9cq-qqfm-8972"
+ignoreUntil = 2026-12-20
+reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일시스템의 다른 로컬 주체가 있어야 함. 운영 이미지에서 잠금을 거는 곳은 paddlex utils/cache.py의 /opt/paddlex/locks(파드별 emptyDir, uid 1000 하나, 읽기 전용 루트)뿐이고 ReadWriteLock 사용 없음. eval/answer는 단일 사용자 개발 PC. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = 2026-12-20
+reason = "glob 13.0.7 root/cwd에 중괄호가 있으면 절대 ignore 패턴 무시: eval/promptfoo 하네스(개발 PC 전용)가 우리 설정 경로만 찾음. https://github.com/reddol18/docflow/issues/207 · https://github.com/reddol18/docflow/issues/191"
+[[IgnoredVulns]]
+id = "GHSA-25v4-hrwm-qj9f"
+ignoreUntil = 2026-12-20
+reason = "mongoose 9.12.0 sanitizeFilter 우회: promptfoo 하네스(개발 PC 전용)의 간접 의존성, MongoDB를 쓰지 않고 이미지에 없음. 올리기 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "GHSA-xfcm-rmv3-crmq"
+ignoreUntil = 2026-12-20
+reason = "mongoose 9.12.0 sanitizeProjection 우회(CVSS 7.5): 위와 같음 — MongoDB 연결 없음, 개발 PC 전용. 올리기 https://github.com/reddol18/docflow/issues/207"
