@@ -65,6 +65,7 @@ WORKER_INLINE=1이면 이 프로세스 안에서도 워커를 돌린다 (워커 
 import dataclasses
 import datetime as dt
 import filecmp
+import hashlib
 import html
 import math
 import os
@@ -81,6 +82,7 @@ from typing import Annotated, Literal
 import cv2
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
@@ -643,17 +645,32 @@ def volume_names():
     return sorted(p.name for p in root.iterdir() if p.is_dir() and VOL_RX.fullmatch(p.name)) if root.exists() else []
 
 
+def etag_json(request: Request, data):
+    """폴링 응답(JSON)에 내용 해시 ETag를 달고, If-None-Match가 같으면 본문 없이 304 (https://github.com/reddol18/docflow/issues/15).
+    경로의 인증·권한 확인(Viewer 의존성)과 철 확인이 끝난 뒤 경로 함수 안에서만 부른다 — 권한 없는 요청은 304 전에 401·403·404.
+    응답은 여전히 no-store(security_headers, ASVS V8.2.1, 2026-12-08 사용자 결정 B) — 브라우저 fetch(cache:"no-store")는 If-None-Match를
+    보내지 않으므로 지금 화면에는 효과가 없다. 화면이 받은 ETag를 직접 들고 다시 묻는 폴링(https://github.com/reddol18/docflow/issues/18)용.
+    본문 바이트는 FastAPI 기본 직렬화(jsonable_encoder → JSONResponse)와 같다"""
+    res = JSONResponse(jsonable_encoder(data))
+    tag = '"' + hashlib.sha256(res.body).hexdigest()[:32] + '"'
+    sent = {t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")}
+    if tag in sent or "*" in sent:
+        return Response(status_code=304, headers={"ETag": tag})
+    res.headers["ETag"] = tag
+    return res
+
+
 @app.get("/volumes")
-def volumes(_: Viewer):
+def volumes(request: Request, _: Viewer):
     vols = volume_names()
     totals = day_totals() if vols else None
     act = runs.active_all() if vols else {}  # 실행 상태를 한 번에 (철마다 읽지 않게)
-    return [summary(v, totals, act) for v in vols]
+    return etag_json(request, [summary(v, totals, act) for v in vols])
 
 
 @app.get("/volumes/{vol}")
-def status(vol: str, _: Viewer):
-    return summary(vol)
+def status(vol: str, request: Request, _: Viewer):
+    return etag_json(request, summary(vol))
 
 
 @app.get("/volumes/{vol}/events")
@@ -1300,8 +1317,8 @@ def document_stages(vol: str, doc_id: str, _: Viewer):
     return store.stage_history(vol, doc_id)
 
 @app.get("/volumes/{vol}/documents")
-def documents(vol: str, _: Viewer):
-    return (G.get_state(cfg(vol)).values or {}).get("docs", [])
+def documents(vol: str, request: Request, _: Viewer):
+    return etag_json(request, (G.get_state(cfg(vol)).values or {}).get("docs", []))
 
 
 # 잘라낸 칸 이름 = 손글씨 규칙이 쓰는 칸 (app/graph.py CELLS) + 잘라 둔 인쇄 글자 줄 (app/layout.py LINE_KINDS: 수신·제목,
@@ -1322,16 +1339,49 @@ def crop(vol: str, name: str, _: Viewer):
 
 @app.get("/head/{vol}/{page}")
 def head(vol: str, page: str, _: Viewer):
-    """검토용: 쪽 위 45%를 줄여서 보여 준다."""
+    """검토용: 쪽 위 45%를 줄여서 보여 준다.
+    만든 결과는 DATA_DIR/head/<철>/<쪽>/<원본 mtime_ns>-<원본 크기>.jpg에 두고 다시 쓴다 (https://github.com/reddol18/docflow/issues/15) —
+    쪽마다 한 번만 원본을 읽어 자르고 줄인다. 쪽을 다시 올리면 원본 mtime·크기가 바뀌어 새로 만들고 옛 파일은 지운다.
+    응답 헤더(no-store)는 그대로 — 브라우저 캐시는 쓰지 않는다 (ASVS V8.2.1, 2026-12-08 사용자 결정 B)"""
     if not re.fullmatch(r"[\w.-]+", page):
         raise HTTPException(400)
-    img = ocr.read_image(store.page_path(vol, page))
+    src = store.page_path(vol, page)
+    try:
+        st = src.stat()
+    except FileNotFoundError:
+        st = None  # 없는 쪽 — 저장본을 보지 않고 아래 read_image로 (바꾸기 전과 같은 길)
+    if st is not None:
+        d = store.head_dir(vol, page)
+        cached = d / f"{st.st_mtime_ns}-{st.st_size}.jpg"
+        try:
+            return Response(cached.read_bytes(), media_type="image/jpeg")
+        except FileNotFoundError:
+            pass
+    img = ocr.read_image(src)
     if img is None:
         raise HTTPException(404)
     h, w = img.shape[:2]
     img = img[: int(h * 0.45)]
     img = cv2.resize(img, (900, int(img.shape[0] * 900 / w)))
-    return Response(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes(), media_type="image/jpeg")
+    data = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+    if st is not None:
+        _save_head(d, cached, data)
+    return Response(data, media_type="image/jpeg")
+
+
+def _save_head(d, path, data):
+    """미리보기를 임시 파일에 쓰고 이름 바꾸기로 놓는다(동시 요청이 반쯤 쓴 파일을 읽지 않게). 같은 쪽의 옛 미리보기는 지운다.
+    저장 실패(디스크 가득 등)는 응답을 막지 않는다 — 다음 요청이 다시 만든다"""
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        tmp = d / f".{secrets.token_hex(8)}.tmp"
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+        for old in d.iterdir():
+            if old != path and old.suffix == ".jpg":
+                old.unlink(missing_ok=True)
+    except OSError:
+        errors.log_exception("[head] 미리보기 저장 실패")
 
 
 LABEL = schema_fields.labels(schema_fields.SCHEMA)
@@ -1795,7 +1845,8 @@ def hybrid(q, year_from=None, year_to=None, k=10, user=None, empty_on_miss=False
     벡터 1위 유사도가 하한(no_match_threshold, 기본 끔) 밑. False(/ask)는 비우지 않는다 (/ask는 그대로, 문서번호 고정만)"""
     # LLM_PROVIDER=off면 질의 임베딩에서 LLMOff → 503 (llm_off 처리기). 낱말 검색만으로 답할지는 정하지 않았다.
     # 질의 임베딩은 검색·질문 예산(query) — 다 쓰면 BudgetExceeded → 503 (budget_exceeded 처리기)
-    vec = llm.embed("-", [q], scope="query", user_id=getattr(user, "id", None))[0]
+    # 같은 사람의 같은 검색어는 프로세스 메모리 캐시에서 (llm.embed_query, https://github.com/reddol18/docflow/issues/15)
+    vec = llm.embed_query(q, user_id=getattr(user, "id", None), user_key=getattr(user, "username", None))
     r = rank(q, vec, year_from, year_to)  # 질의 연도로 비면 rank 안에서 연도 없이 다시 찾는다
     if empty_on_miss:
         top_sim = r.vector[0].get("score") if r.vector else None  # 점수 없는 후보(시험용 가짜)는 하한을 보지 않는다

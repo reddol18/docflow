@@ -32,6 +32,7 @@ def llm_provider_default(monkeypatch):
     monkeypatch.setattr(llm, "_client", None)
     # 벡터 길이 확인(llm.check_embed_dim)은 끈다 — 시험의 가짜 임베딩은 길이 1·2. 확인 자체는 tests/test_embed_config.py가 켜고 본다
     monkeypatch.setattr(llm, "EMBED_DIM_CHECK", False)
+    llm.clear_query_cache()  # 검색어 임베딩 캐시(https://github.com/reddol18/docflow/issues/15)가 시험 사이에 이어지지 않게
 
 
 @pytest.fixture(autouse=True)

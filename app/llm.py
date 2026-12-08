@@ -41,7 +41,10 @@ import os
 import re
 import secrets
 import sys
+import threading
+import time
 import unicodedata
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -427,6 +430,50 @@ def embed(vol, texts, scope="index", user_id=None):
     vecs = [d.embedding for d in r.data]
     check_embed_dim(vecs, model)
     return vecs
+
+
+# ---------- 검색어 임베딩 캐시 (https://github.com/reddol18/docflow/issues/15) ----------
+# 같은 사람이 같은 검색어로 다시 찾으면(쪽 넘김·연도 바꿔 다시 찾기·검색 뒤 같은 말로 질문) 임베딩을 다시 부르지 않는다.
+# - 프로세스 메모리에만 (디스크·DB·Redis에 쓰지 않는다). 크기 상한 QUERY_EMBED_CACHE_SIZE(기본 256, 0 = 끔)를 넘으면 가장 오래 안
+#   쓴 것부터 버린다(LRU). 들어온 지 QUERY_EMBED_CACHE_TTL초(기본 3600)가 지나면 쓰지 않고 버린다 — 검색어가 메모리에 오래 남지 않게
+# - 키 = (제공자, 주소, 임베딩 모델, 차원, 사용자, 검색어) — 모델·차원·제공자를 바꾸면 다른 키라 옛 벡터를 쓰지 않는다
+# - 사용자마다 따로: 벡터는 권한 필터 앞 단계라 공유해도 남의 문서가 보이지는 않지만, 공유하면 응답이 빨라진 것으로 '다른 사람이
+#   최근 이 검색어를 찾았다'를 알아낼 수 있다(시간 부채널) → 사용자를 키에 넣는다. 사용자 사이에 아끼는 몫은 포기
+# - 검색어 글자는 로그·감사·추적에 남기지 않는다 (이 캐시는 아무것도 찍지 않는다). 실패(예산·LLM 꺼짐)는 담지 않는다
+# - 맞으면 OpenAI를 부르지 않으므로 비용·예산 예약도 없다. 호출 제한(main.rate_limited)은 그대로 센다
+# - API와 워커는 프로세스가 달라 캐시도 따로다 (/search는 API, /ask는 워커가 hybrid를 부른다)
+QUERY_EMBED_CACHE_SIZE = int(os.environ.get("QUERY_EMBED_CACHE_SIZE", "256"))
+QUERY_EMBED_CACHE_TTL = float(os.environ.get("QUERY_EMBED_CACHE_TTL", "3600"))
+_qcache: OrderedDict = OrderedDict()
+_qlock = threading.Lock()
+
+
+def clear_query_cache():
+    with _qlock:
+        _qcache.clear()
+
+
+def embed_query(q, user_id=None, user_key=None):
+    """검색 질의 하나의 임베딩 (scope=query) — 캐시에 있으면 그대로, 없으면 embed로 불러 담는다. user_key는 id 없는 사용자(개발 모드)용"""
+    model = PROVIDER.model("embed")  # 꺼짐이면 여기서 LLMOff (담지 않는다)
+    key = (PROVIDER.name, PROVIDER.base_url, model, store.EMBED_DIM,
+           user_id if user_id is not None else f"name:{user_key}", q)
+    now = time.monotonic()
+    if QUERY_EMBED_CACHE_SIZE > 0:
+        with _qlock:
+            hit = _qcache.get(key)
+            if hit is not None and now - hit[0] <= QUERY_EMBED_CACHE_TTL:
+                _qcache.move_to_end(key)
+                return list(hit[1])
+            _qcache.pop(key, None)
+    vec = embed("-", [q], scope="query", user_id=user_id)[0]
+    if QUERY_EMBED_CACHE_SIZE > 0:
+        with _qlock:
+            _qcache[key] = (now, tuple(vec))
+            _qcache.move_to_end(key)
+            while len(_qcache) > QUERY_EMBED_CACHE_SIZE:
+                _qcache.popitem(last=False)
+    return vec
 
 
 # 벡터 길이 확인 (https://github.com/reddol18/docflow/issues/81 리뷰): 모델이 돌려준 길이가 EMBED_DIM(app/store.py)과 다르면

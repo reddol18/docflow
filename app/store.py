@@ -186,6 +186,12 @@ def crop_file(vol, name):
     return under("crops", vol, name)
 
 
+def head_dir(vol, page):
+    """/head가 만든 머리부 미리보기(위 45%, 900px JPEG)를 쪽마다 두는 폴더 (https://github.com/reddol18/docflow/issues/15).
+    안의 파일 이름 = 원본 쪽 JPEG의 '<mtime_ns>-<크기>.jpg' — 쪽을 다시 올리면 이름이 달라져 새로 만든다"""
+    return under("head", vol, page)
+
+
 def load_ocr(vol, page):
     return json.loads(ocr_path(vol, page).read_text(encoding="utf-8"))
 
@@ -1333,7 +1339,7 @@ def purge_volume(vol, delete_thread):
     체크포인트는 저장기의 delete_thread로 (내부 표 목록을 이 코드가 따라가지 않게). 지운 개수를 돌려준다"""
     out = {"vectors": delete_vectors(vol)}
     files = 0
-    for kind in ("pages", "ocr", "crops"):
+    for kind in ("pages", "ocr", "crops", "head"):  # head: /head 미리보기 (https://github.com/reddol18/docflow/issues/15)
         d = under(kind, vol)
         if d.exists():
             files += sum(1 for p in d.rglob("*") if p.is_file())
