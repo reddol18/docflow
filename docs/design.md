@@ -360,7 +360,7 @@ https://github.com/reddol18/docflow/issues/139#issuecomment-7209367228).
 - **조정 안 함:** 맞추려면 김해 꼴 손글씨·수신 줄을 바꿔 쪽 이미지를 다시 만들어야 하는데, 그러면 https://github.com/reddol18/docflow/issues/80 비교에 쓴
   w47 철(같은 시드 같은 이미지)이 바뀐다. 한 번 조정으로 세 칸 모두 ±10%p에 들기도 어려워(문서번호 차 55%p) 이번에는 차이와 원인만 남긴다.
   후속: 손글씨 숫자 흘림 강하게(획 변형·겹침), 수신 줄에 주소·결재란 낱말 섞기, 제목 문형 늘리기 — 새 생성기 판·새 시드로
-  https://github.com/reddol18/docflow/issues/171 에서 한다. 조건 4를 측정·기록으로 닫는다는 사용자 결정은
+  https://github.com/reddol18/docflow/issues/171 에서 한다(→ 아래 '`--difficulty real`' 절, 4칸 모두 ±10%p 안). 조건 4를 측정·기록으로 닫는다는 사용자 결정은
   https://github.com/reddol18/docflow/issues/139#issuecomment-7210593936 .
 - **같은 모델·옛 결과와의 차이:** 실제 수신 B가 11-07 표(28.0%)보다 높은 41.5%인 것은 https://github.com/reddol18/docflow/issues/1 수신 칸 보정(https://github.com/reddol18/docflow/pull/169) 뒤라서다.
   나머지 세 칸은 11-07과 같다. 합성 수신 78%(11-21에는 80%)도 같은 보정 영향이다.
@@ -420,8 +420,76 @@ https://github.com/reddol18/docflow/pull/130 에서 운영 추출 메시지에 �
   `work/promptfoo/c165_qwen2_5_7b_results.json`·`c165/gate.md`.
 - **캐시:** current는 꼬리가 호출마다 바뀌어 `run.ps1 -Cache`(promptfoo 응답 캐시)가 current 판에는 맞지 않는다 (before_ocr_fix·replay는 그대로).
 
+### 합성 철 난이도를 실제에 맞추기 — `--difficulty real` (https://github.com/reddol18/docflow/issues/171, 2026-12-08 이 PC)
+위 #139 조건 4에서 합성 철이 실제보다 훨씬 쉬웠던 세 칸(문서번호·수신·제목)을 맞춘 어려운 판을 **따로 고르는 옵션**으로 더했다.
+기본(`--difficulty base`)은 예전 그대로다 — w47 철·#80 비교는 바뀌지 않는다.
+- **옵션:** `eval/synth/bundle.py --difficulty base|real` (real은 `--form gimhae`만, 다른 양식이면 멈춤). real 철 이름은 시드 뒤 `R`
+  (`SYNTH5001R-1997-0001`), `meta.json`에 `difficulty: real`. base 철 `meta.json`에는 키를 더하지 않는다.
+  real은 문서마다 base 난수를 다 뽑은 뒤 수신·제목을 더 뽑고(`render.harden`), 그릴 때만 갈린다 (`Case.hard`).
+- **흘림 일련번호:** `Page.hand(slant=…)` → `_cursive` — 글자 크기를 더 흔들고 오른쪽으로 눕히고(기울임) 가로로 눌러 다음 글자와 겹치게,
+  굵은 획·앞 글자와 잇는 획. 세기 `render.SERIAL_SLANT = 1.25`. 서명란 꼬리 '과-' 뒤 일련번호도 흘림 손글씨(`sign_serial` 칸)로 —
+  base는 꼬리에 인쇄 일련번호가 있어 OCR이 늘 읽었는데, 실제는 머리부 밖에서 일련번호를 더 얻지 못한다(아래 집계 serial_in_head = serial_in_ocr).
+- **수신 줄:** 주소·상호·대표·참조가 붙은 긴 수신 분포(`hard_recipient`, 지어낸 값), x 1400을 넘으면 다음 줄로 접힘(그 줄 오른쪽 접수란 낱말이 사이에 낌),
+  30%는 값 바로 뒤에 결재란 낱말 1~2개(`APPROVAL_NOISE`: 담당·계장·과장·국장·전결·대결 등), 30%는 값 위에 결재 도장.
+- **제목 문형:** 예전 고정 5종 + 꼬리 대신 틀 18개(`render.TITLE_FORMS`) × 지어낸 주제 15개(`TOPICS`)·사건·회사·도로 — 따옴표·괄호·차수·연도·월분이 섞인 긴 제목.
+  넓이를 넘으면 글자 크기를 줄인다(`fit_size`).
+- **집계 스크립트:** `eval/synth/difficulty_counts.py <work>` — 정답 시작 쪽마다 첫 쪽 OCR 글자에 정답 값이 그대로 든 문서 수(채점과 같은
+  `scoring.norm`·`gt_serial`)·수신 길이 평균·'수신' 항목명 줄 길이 평균. **값·글자는 찍지도 남기지도 않는다**(숫자만) — 실제 work에도 돌린다.
+  이 스크립트로 #139 표의 합성 w47 값(일련번호 94.0%·수신 96.0%·제목 82.0%)이 그대로 나온다. 실제는 분모를 칸마다 정답이 있는 문서로 잡아 #139 값(분모 164)과 조금 다르다.
+
+**조건 2·3 — 집계 (값 없이 개수만).** 합성 real = 시드 5001~5010, `--docs 5 --level mix`, 정답 50건 (운영 split 45문서).
+
+| 집계 | 실제 AI Hub 88 김해 7철 | 합성 w47 (base) | 합성 real (w50_171) | real − 실제 |
+|---|---|---|---|---|
+| 일련번호가 첫 쪽 OCR에 듦 | 35.7% (55/154) · #139 표 33.5% (55/164) | 94.0% (47/50) | 42.0% (21/50) | +6.3%p (#139 값 대비 +8.5%p) |
+| 같은데 머리부(쪽 위 40%)만 | 35.7% (55/154) | 92.0% (46/50) | 34.0% (17/50) | −1.7%p |
+| 수신이 첫 쪽 OCR에 듦 | 41.4% (67/162) | 96.0% (48/50) | 62.0% (31/50) | +20.6%p (조건 밖, 아래) |
+| 제목이 첫 쪽 OCR에 듦 | 88.4% (145/164) | 82.0% (41/50) | 88.0% (44/50) | −0.4%p |
+| 수신 정답 길이 평균 (공백 뺀 글자) | 16.3 (#139 표 16.1) | 10.0 | 16.0 | −0.3 |
+| '수신' 항목명 줄 길이 평균 (잡음 포함) | 17.3 (61문서) | 13.4 (45) | 18.6 (46) | +1.3 |
+
+- 수신이 OCR에 '그대로' 드는 비율은 실제보다 높다(62% 대 41%) — 실제는 OCR 오독으로 깨지고, 합성은 결재란 낱말·접힘·도장으로 모델이 값을 자르게 만든다.
+  모델 정답률(아래)은 ±10%p 안이라 더 맞추지 않았다(이슈 조건은 잡음 넣기·길이 분포).
+
+**조건 5 — 4칸 정답률 (이 PC Ollama `qwen2.5:7b`, 하네스 `-Local`, 지시문 current, OpenAI·외부 호출 0).**
+실제는 같은 모델·같은 current 지시문으로 잰 2026-12-03 결과(위 #165 절, 450문서 76분 — 이번에 다시 돌리지 않음)의 텍스트 추출(B) 값이다.
+합성 work는 손글씨 판독이 없어 B로 견준다 (#139 조건 4와 같은 열).
+
+| 칸 | 실제 (164건) | 합성 w47 base (12-03) | 합성 real 1차 | 합성 real (최종) | 최종 − 실제 | ±10%p |
+|---|---|---|---|---|---|---|
+| 문서번호 | 33.5% | 86.0% | 20.0% | 28.0% | −5.5%p | 통과 |
+| 시행일자 | 53.7% | 56.0% | 50.0% | 52.0% | −1.7%p | 통과 |
+| 수신 | 41.5% | 70.0% | 10.0% | 34.0% | −7.5%p | 통과 |
+| 제목 | 72.0% | 82.0% | 50.0% | 76.0% | +4.0%p | 통과 |
+
+- **판정: 4칸 모두 ±10%p 안.** 합성 1건 = 2%p라 몇 건 차이다 (수신 −7.5%p ≈ 4건).
+- **1차(너무 어려움) → 최종:** 1차(흘림 1.5, 접는 x 1250, 결재란 낱말 50%·도장 50%, 「」·[ ] 제목 틀)는 수신 10%·제목 50%로 실제보다 30%p 낮았다.
+  모델이 접힌 둘째 줄을 버리고 '접수 처리과'를 붙였고, 「」·[ ]는 OCR이 '['로 읽어 채점 정규화(따옴표·괄호만 지움)에서 늘 틀렸다.
+  최종은 흘림 1.25, 접는 x 1400, 낱말 1~2개 30%·도장 30%, 「」·[ ] 틀을 작은따옴표·괄호로. 같은 시드라 1차와 문서가 같다.
+- **남는 차이:** 표시 없이 틀림이 40.0%(w47 16.0%, 실제 4.9%)로 높다 — 합성 work는 손글씨 판독(GPT 비전)이 없어 일련번호 검토 표시가 거의 안 서고
+  (일련번호 표시 재현율 11.8%), 어려워진 수신·문서번호가 표시 없이 틀린다. 실제 4.9%는 비전 판독이 들어간 값이라 같은 열이 아니다.
+  분할 45/50 (w47 49/50) — 흘림 꼬리·접힌 수신에 운영 split이 5건을 놓쳐 그 문서는 4칸 모두 틀림으로 센다 (실제 철도 split이 놓친 시작 쪽은 같게 센다).
+- **쓰는 법:** 합성 real 점수는 실제 정답률 예상치(±10%p)로 쓸 수 있다 — 단 이 한 모델·이 지시문으로 맞춘 것이다. 모델 순위 비교는 base(w47)도 그대로 쓴다.
+- **시간:** 철 만들기 11분, OCR(`to_work`) 20분, 모델 7분 17초(45문서, 동시 1, 건당 평균 7.5초). 1차 모델 8분 30초. 비용 $0.
+- **재현** (doc_platform 폴더, 출력은 저장소 밖):
+  1. `foreach ($s in 5001..5010) { uv run --no-project --with-requirements eval/synth/requirements.txt python -I eval/synth/bundle.py ..\synth_bundles\w50_171 --seed $s --docs 5 --level mix --difficulty real }`
+  2. `..\.venv\Scripts\python.exe -I -X utf8 eval/synth/to_work.py ..\synth_bundles\w50_171 ..\work_synth\w50_171`
+  3. `..\.venv\Scripts\python.exe -I -X utf8 eval/synth/difficulty_counts.py ..\work_synth\w50_171` (실제: `… difficulty_counts.py ..\work`, 합성 w47: `… ..\work_synth\w47`)
+  4. `$env:OLLAMA_MODELS='E:\dev\models'; $env:OLLAMA_HOST='127.0.0.1'; .\eval\promptfoo\run.ps1 -Work ..\work_synth\w50_171 -Local -LocalModel qwen2.5:7b -Providers '^local-ollama$' -Prompts '^current$'`
+     (기준 후보가 없어 종료 코드 2 — 위 #165 절과 같음)
+  5. 기준을 local-ollama로 바꾼 사본으로 점수:
+     `$c=(Get-Content eval\promptfoo\criteria.yaml -Encoding UTF8) -replace '^  provider: gpt-4\.1-mini$','  provider: local-ollama'; [IO.File]::WriteAllLines("$PWD\..\work_synth\w50_171\promptfoo\criteria_local.yaml", $c, (New-Object Text.UTF8Encoding $false))`,
+     `$env:DOCFLOW_EVAL_WORK='..\work_synth\w50_171'; ..\work_synth\w50_171\promptfoo\.venv\Scripts\python.exe -I -X utf8 eval\promptfoo\gate.py ..\work_synth\w50_171\promptfoo\results.json --criteria ..\work_synth\w50_171\promptfoo\criteria_local.yaml --out ..\work_synth\w50_171\promptfoo\c171`
+  결과: `work_synth/w50_171/promptfoo/c171/gate.md`(최종)·`c171_round1/`(1차), 집계 `work_synth/w50_171/difficulty_counts*.json`·`real_difficulty_counts.json`(숫자만).
+- **조건 1 확인:** 기본 옵션 시드 4701(`--docs 5 --level mix`) 20개 파일(쪽 이미지 9·라벨 9·`gt.csv`·`meta.json`)이 main `48d186e` 생성기 출력과
+  SHA-256까지 같다. w47 철(`synth_bundles/w47_cells`, 생성기 synth-0.2)과는 쪽 이미지·라벨·`gt.csv`가 같고 `meta.json`의 생성기 판만 다르다(예전부터).
+  시험 `tests/test_synth_difficulty.py`(base 계획·meta 그대로, real 쪽 정답=그림 글자, 흘림·꼬리 손글씨, 수신 길이·잡음, 제목 틀 15개 이상·지어낸 값, 집계 스크립트가 숫자만 냄).
+- **한계:** 실제 기준값은 12-03 결과라 그 뒤 #173(문서 시작 판별, 소속기관 머리부) 변경은 들어가지 않았다 (실제를 다시 재면 76분이라 이번에는 재지 않음).
+  합성 50건·한 모델로 맞춘 값이라 다른 모델에서 같은 차이로 갈지는 모른다.
+
 ### 합성 양식 (https://github.com/reddol18/docflow/issues/139 조건 3)
 `eval/synth/bundle.py --form gimhae|agency1990|draft2000|table1990|mix` (기본 gimhae = 예전 철과 같은 시드 같은 이미지, 생성기 판 `synth-0.3`).
+난이도 `--difficulty real`(김해만)은 위 #171 절.
 - `agency1990`: 지어낸 도 사업소(예: '새벌도 도로관리사업소') 1990년대 시행문 — 기관명 머리, 문서번호·시행일자 한 줄(일련번호·일자 손글씨),
   그 아래 수신 줄, 경유·참조 줄, 제목, 접수란은 쪽 아래. 문서번호는 '기관 약칭 + 5자리 분류번호 - 일련번호'(예: '도관 30150-318'),
   서명란 꼬리는 김해처럼 '과-일련번호'.

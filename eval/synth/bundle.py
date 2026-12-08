@@ -17,6 +17,8 @@
 실행 (Augraphy 환경, eval/synth/requirements.txt):
   uv run --no-project --with-requirements eval/synth/requirements.txt python -I eval/synth/bundle.py out_dir --seed 1 --docs 5 --level mix
   양식: --form gimhae(기본)·agency1990·draft2000·table1990·mix (render.FORMS, mix는 forms.MIX_FORMS 중에서)
+  난이도: --difficulty base(기본, 예전 철과 같은 쪽 이미지·정답·meta)·real(실제 김해 철에 맞춘 어려운 판, --form gimhae만 —
+          https://github.com/reddol18/docflow/issues/171). real 철 이름은 시드 뒤 R (SYNTH5001R-…), meta.json difficulty
 """
 import argparse
 import csv
@@ -64,6 +66,15 @@ def hard_note(hard):
     return "합성" + "".join(f"; {f}:판독 불가({v:.1f})" for f, v in sorted(hard.items()))
 
 
+def check_difficulty(form, difficulty):
+    """난이도 확인 — real은 김해 양식만 (forms.HARD_FORMS). 모르는 값·안 되는 짝이면 ValueError"""
+    if difficulty not in forms.DIFFICULTIES:
+        raise ValueError(f"모르는 난이도 {difficulty!r} (가능: {forms.DIFFICULTIES})")
+    if difficulty != forms.DEFAULT_DIFFICULTY and form not in forms.HARD_FORMS:
+        raise ValueError(f"난이도 {difficulty}는 {forms.HARD_FORMS} 양식만: {form!r}")
+    return difficulty
+
+
 def pick_form(seed, form="gimhae"):
     """철 양식. mix면 시드로 고른다 (철 하나 = 기관 하나라 양식도 하나). 양식 난수는 따로 — gimhae 철의 난수 순서를 바꾸지 않는다"""
     if form == "mix":  # forms.MIX_FORMS — 양식을 더해도 예전 mix 철은 같은 양식 (#168)
@@ -73,14 +84,16 @@ def pick_form(seed, form="gimhae"):
     return form
 
 
-def plan(seed, n_docs, form="gimhae"):
+def plan(seed, n_docs, form="gimhae", difficulty="base"):
     """문서별 쪽 계획 → (city, year, pages). pages는 쪽 순서대로 [(Case, kind, cont, attach)]:
     kind는 first·cont·attach, cont는 첫 쪽 본문이 다음 쪽으로 이어지는지, attach는 붙임 서식 쪽이 따르는지
     (first·cont 쪽에서만 참일 수 있다). 그리기 전 단계라 시험에서 따로 본다.
     form: render.FORMS 중 하나 (mix는 pick_form으로 먼저 푼다). gimhae는 예전과 같은 난수 순서.
-    mix·모르는 양식이 바로 오면 ValueError (양식 난수를 plan 난수와 섞지 않게 — make처럼 pick_form을 먼저 부른다)"""
+    mix·모르는 양식이 바로 오면 ValueError (양식 난수를 plan 난수와 섞지 않게 — make처럼 pick_form을 먼저 부른다).
+    difficulty: base(예전 그대로) 또는 real(#171, 김해만) — real은 문서마다 base 난수를 다 뽑은 뒤 수신·제목을 더 뽑는다"""
     if form not in render.FORMS:
         raise ValueError(f"plan 양식은 {render.FORMS} 중 하나 (mix는 pick_form으로 먼저 푼다): {form!r}")
+    check_difficulty(form, difficulty)
     r = random.Random(seed)
     lo, hi = render.YEARS[form]
     city, year = r.choice(render.CITY), r.randint(lo, hi)
@@ -89,6 +102,8 @@ def plan(seed, n_docs, form="gimhae"):
     for _ in range(n_docs):
         c = render.new_case(r, city=city, year=year) if form == "gimhae" else \
             render.new_case_form(r, form, city=city, year=year, org=org)
+        if difficulty == "real":
+            c = render.harden(r, c)
         cont, attach = r.random() < 0.3, r.random() < 0.35
         pages.append((c, "first", cont, attach))
         if cont:
@@ -121,10 +136,10 @@ def label(page_id, img_w, img_h, year, ann, boxes, form="gimhae"):
     }
 
 
-def vol_name(seed, year, bundle_no, form="gimhae"):
+def vol_name(seed, year, bundle_no, form="gimhae", difficulty="base"):
     """철 이름. gimhae는 예전 이름 그대로 SYNTH<seed>-<연도>-<번호> (w47 재현), 새 양식은 시드 뒤에 양식 표시
     (forms.VOL_TAG: agency1990 'A', draft2000 'D' — 예: SYNTH0011A-1995-0001). 같은 시드 다른 양식 철이 같은 폴더에 겹치지 않는다"""
-    return f"SYNTH{seed:04d}{forms.VOL_TAG[form]}-{year}-{bundle_no:04d}"
+    return f"SYNTH{seed:04d}{forms.VOL_TAG[form]}{forms.DIFF_TAG[difficulty]}-{year}-{bundle_no:04d}"
 
 
 def clear_old_pages(d, vol):
@@ -144,17 +159,20 @@ def clear_old_pages(d, vol):
     return len(old)
 
 
-def make(out, seed, n_docs=5, level="mix", fonts=None, check=False, bundle_no=1, form="gimhae"):
+def make(out, seed, n_docs=5, level="mix", fonts=None, check=False, bundle_no=1, form="gimhae", difficulty="base"):
     check_seed(seed)
     form = pick_form(seed, form)
+    check_difficulty(form, difficulty)
     fonts = fonts or render.Fonts(hand=font_pins.installed())
-    city, year, pages = plan(seed, n_docs, form)
-    vol = vol_name(seed, year, bundle_no, form)
+    city, year, pages = plan(seed, n_docs, form, difficulty)
+    vol = vol_name(seed, year, bundle_no, form, difficulty)
     d = Path(out) / vol
     clear_old_pages(d, vol)
     d.mkdir(parents=True, exist_ok=True)
     rows, meta = [], {"vol": vol, "generator": VERSION, "seed": seed, "level": level, "form": form, "synthetic": True,
                       "pages": []}
+    if difficulty != forms.DEFAULT_DIFFICULTY:  # base 철의 meta.json은 예전과 바이트까지 같게 (키를 더하지 않는다)
+        meta["difficulty"] = difficulty
     lr = random.Random(seed * 7 + 3)
     for n, (c, kind, cont, attach) in enumerate(pages, 1):
         pid = f"{vol}-{n:04d}"
@@ -200,12 +218,19 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="상자 확인용 이미지도 만든다")
     ap.add_argument("--form", choices=FORM_CHOICES, default="gimhae",
                     help="첫 쪽 양식 (mix: 시드로 고름). 기본 gimhae = 예전 철과 같음")
+    ap.add_argument("--difficulty", choices=forms.DIFFICULTIES, default=forms.DEFAULT_DIFFICULTY,
+                    help="base(기본) = 예전 철과 같음, real = 실제 김해 철에 맞춘 어려운 판 (#171, --form gimhae만)")
     a = ap.parse_args(argv)
+    try:
+        check_difficulty(a.form, a.difficulty)
+    except ValueError as e:
+        ap.error(str(e))
     hand = font_pins.installed()  # 해시 계산은 여기서 한 번만
     if not hand:
         print("손글씨 글꼴이 없습니다: python -I eval/synth/fonts.py 로 먼저 받으세요", file=sys.stderr)
         return 1
-    d, rows, meta = make(a.out, a.seed, a.docs, a.level, fonts=render.Fonts(hand=hand), check=a.check, form=a.form)
+    d, rows, meta = make(a.out, a.seed, a.docs, a.level, fonts=render.Fonts(hand=hand), check=a.check, form=a.form,
+                      difficulty=a.difficulty)
     starts = sum(r["is_start"] == "Y" for r in rows)
     hard = sum(bool(p["hard_fields"]) for p in meta["pages"])
     print(f"{d}: 쪽 {len(rows)}, 문서 {starts}, 판독 어려운 칸이 있는 문서 {hard}")
