@@ -3,8 +3,8 @@
 icon.svg와 같은 도형(32 격자: slate-800 둥근 사각형 rx 6, 흰 D — 바깥 반지름 10, 안쪽 반지름 6)을
 크게 그려 줄여서 16·32·48px를 한 .ico에 담는다. svg를 못 읽는 브라우저용.
 
-실행 (저장소 루트에서):
-    uv run --no-project --with pillow python -I frontend/scripts/make_favicon.py
+실행 (어느 폴더에서든 — 출력 경로는 이 파일 기준. Pillow 판을 고정해야 같은 바이트가 나온다):
+    uv run --no-project --with pillow==13.0.0 python -I frontend/scripts/make_favicon.py
 """
 
 from pathlib import Path
