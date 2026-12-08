@@ -1888,11 +1888,11 @@ def _legacy_query_get(route, request, user):
     GET은 auth.SAFE_METHODS라 resolve가 CSRF를 보지 않고, Lax 쿠키는 다른 사이트의 최상위 이동에도 실린다 → 다른 사이트가
     로그인한 사용자의 호출 제한·예산을 쓰고 답 기록에 질문을 심을 수 있다. 그래서 쿠키 세션이면 POST처럼 X-Docflow-CSRF 또는
     Sec-Fetch-Site same-origin을 요구한다 (호출 제한을 세기 전에). Bearer 토큰·개발 모드는 그대로"""
+    if auth.MODES and auth._token(request)[1]:
+        auth.check_csrf(request)  # 경고 줄보다 먼저 — 다른 사이트가 강제로 보낸 GET은 로그 줄도 남기지 않는다
     who = getattr(user, "id", None)
     print(f"[deprecated] GET /{route}?q= 사용 — POST /{route} 본문으로 바꿀 것 (다음 판에서 지움). "
           f"user {who if who is not None else '-'}", file=sys.stderr, flush=True)
-    if auth.MODES and auth._token(request)[1]:
-        auth.check_csrf(request)
 
 
 @app.post("/search")

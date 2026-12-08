@@ -6,8 +6,10 @@
 //     비용은 서버의 사용자별 호출 제한·검색·질문 예산이 막는다
 const OPEN_POST = new Set(["/api/auth/login", "/api/auth/logout", "/api/search", "/api/ask"]);
 
+// /api/ 접두어는 대소문자 없이 본다 — next.config.ts의 /api/:path* rewrite가 대소문자를 가리지 않아(/API/volumes/v1/run도
+// docflow로 간다) 소문자만 보면 읽기 전용을 우회한다. 열어 두는 경로는 정확한(소문자) 일치만.
 export function readonlyBlocks(path: string, method: string): boolean {
-  if (!path.startsWith("/api/")) return false;
+  if (!path.toLowerCase().startsWith("/api/")) return false;
   if (method === "GET" || method === "HEAD") return false;
   return !(method === "POST" && OPEN_POST.has(path));
 }

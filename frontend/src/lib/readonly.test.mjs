@@ -26,6 +26,13 @@ test("그 밖의 변경은 막는다 — 비슷한 경로·다른 메서드도",
   assert.equal(readonlyBlocks("/api/ask", "DELETE"), true);
 });
 
+test("대소문자를 바꾼 /api/ 접두어도 막는다 — rewrite가 대소문자를 가리지 않는다", () => {
+  assert.equal(readonlyBlocks("/API/volumes/v1/run", "POST"), true);
+  assert.equal(readonlyBlocks("/Api/signals", "POST"), true);
+  assert.equal(readonlyBlocks("/API/search", "POST"), true);  // 열어 두는 것은 정확한 소문자 경로만
+  assert.equal(readonlyBlocks("/API/volumes", "GET"), false);
+});
+
 test("/api/ 밖(화면)은 여기서 보지 않는다", () => {
   assert.equal(readonlyBlocks("/search", "POST"), false);
 });

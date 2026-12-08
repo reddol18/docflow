@@ -56,7 +56,7 @@ items:
   - {id: V4.1.3, level: 1, text: "최소 권한", status: 충족, evidence: "app/auth.py:54 3단 역할, OIDC 기본 거절(:319,325), viewer는 읽기 전용. OIDC 역할(https://github.com/reddol18/docflow/issues/39): Keycloak 그룹 전체 경로(/docflow-admin·/docflow-reviewer)만 역할 지도에 — 다른 부모 밑 같은 이름 하위 그룹은 역할 없음, 로그인마다 다시 맞춰 그룹을 빼면 다음 로그인 때 내려가고 지도에 없으면 거절(OIDC_DEFAULT_ROLE=none, tests/test_keycloak.py test_role_map_matches_groups_and_drops_on_removal). 표본 반려의 철 전체 되돌림은 서로 다른 반려자 2명 이상일 때만(app/store.py reject_sample, tests/test_workflow_pg.py test_sample_reject_volume_rollback), https://github.com/reddol18/docflow/pull/162"}
   - {id: V4.1.5, level: 1, text: "실패하면 막힌다 (기본 거부)", status: 충족, evidence: "app/auth.py:238 PUBLIC 정확히 일치, :274-278 그 밖은 401"}
   - {id: V4.2.1, level: 1, text: "다른 사람 객체 접근 방지 (IDOR)", status: 해당없음, evidence: "소유권 없는 설계(app/main.py:185-189). 기관 분리가 필요하면 새 이슈"}
-  - {id: V4.2.2, level: 1, text: "CSRF 방지", status: 충족, evidence: "app/auth.py:248-254,268-269,494 check_csrf, frontend/src/lib/api.ts:145. 검색·질문 POST /search·/ask는 다른 변경 경로처럼 쿠키 세션이면 CSRF 확인(auth.resolve), 옛 GET /search?q=·/ask?q=도 쿠키 세션이면 CSRF 확인(app/main.py _legacy_query_get — GET이라도 Lax 쿠키가 최상위 이동에 실리므로, Bearer는 그대로). 시험 tests/test_input.py test_search_ask_post_needs_csrf_with_cookie·test_legacy_get_needs_csrf_with_cookie (https://github.com/reddol18/docflow/issues/131)"}
+  - {id: V4.2.2, level: 1, text: "CSRF 방지", status: 충족, evidence: "app/auth.py check_csrf(:485-491)·resolve(:494-512), frontend/src/lib/api.ts:145. 검색·질문 POST /search·/ask는 다른 변경 경로처럼 쿠키 세션이면 CSRF 확인(auth.resolve), 옛 GET /search?q=·/ask?q=도 쿠키 세션이면 CSRF 확인(app/main.py _legacy_query_get — GET이라도 Lax 쿠키가 최상위 이동에 실리므로, Bearer는 그대로). 시험 tests/test_input.py test_search_ask_post_needs_csrf_with_cookie·test_legacy_get_needs_csrf_with_cookie (https://github.com/reddol18/docflow/issues/131)"}
   - {id: V4.3.1, level: 1, text: "관리 기능 다중 인증", status: 미충족, evidence: "app/auth.py:490-502 local admin도 비밀번호만 — 되돌릴 수 없는 DELETE /volumes/{vol}(https://github.com/reddol18/docflow/pull/67)도 같음, confirm 재입력은 실수 방지일 뿐. https://github.com/reddol18/docflow/issues/40 (risk-accepted)"}
 
   # ---------- V5 입력 검증·출력 인코딩 ----------
@@ -83,7 +83,7 @@ items:
 
   # ---------- V13 API ----------
   - {id: V13.1.3, level: 1, text: "API 주소에 민감 정보 없음", status: 충족, evidence: "토큰은 쿠키·Authorization만(app/auth.py:241-245). 화면·스크립트가 쓰는 URL엔 OIDC code만 — 검색어는 POST 본문(https://github.com/reddol18/docflow/issues/131). 옛 GET ?q=는 한 판 동안 받음(V8.3.1)"}
-  - {id: V13.2.1, level: 1, text: "허용한 HTTP 메서드만", status: 충족, evidence: "app/main.py 라우트별 단일 메서드(그 외 405, /search·/ask만 POST + 옛 GET 한 판), 읽기 전용 모드 frontend/src/lib/readonly.ts readonlyBlocks(proxy.ts가 씀): GET·HEAD, 로그인·로그아웃 POST, 검색·답변 POST(/api/search·/api/ask 정확히 그 경로)만 열고 그 밖의 변경은 403 — 시험 frontend/src/lib/readonly.test.mjs"}
+  - {id: V13.2.1, level: 1, text: "허용한 HTTP 메서드만", status: 충족, evidence: "app/main.py 라우트별 단일 메서드(그 외 405, /search·/ask만 POST + 옛 GET 한 판), 읽기 전용 모드 frontend/src/lib/readonly.ts readonlyBlocks(proxy.ts가 씀): GET·HEAD, 로그인·로그아웃 POST, 검색·답변 POST(/api/search·/api/ask 정확히 그 경로)만 열고 그 밖의 변경은 403, /api/ 접두어는 대소문자 없이 판정(next rewrite가 대소문자를 가리지 않아 /API/…로 우회되던 것 막음) — 시험 frontend/src/lib/readonly.test.mjs"}
   - {id: V13.2.3, level: 1, text: "쿠키 쓰는 API의 CSRF", status: 충족, evidence: "V4.2.2와 같음, tests/test_auth.py:240-241"}
 
   # ---------- V14 설정 ----------
