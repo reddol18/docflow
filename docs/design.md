@@ -135,6 +135,39 @@ GET 때와 같은 셈(`rate_limited`)을 거친다. 감사 행 `search`·`ask`�
 | `GET /volumes/{vol}/kinds` | 문건 종류별 목록·제외·미분류·면수 대조 (스키마에 kinds가 있을 때만) |
 | `GET /export/kinds.xlsx?vol=` | 종류별 목록 엑셀 (목록마다 시트 + 제외 목록 + 면수 대조) — 관리자 |
 
+### 서버 캐시 (https://github.com/reddol18/docflow/issues/15)
+
+응답 헤더는 모두 `Cache-Control: no-store` 그대로다 (ASVS V8.2.1). 쪽 이미지에 `private, max-age, immutable` 브라우저 캐시를 허용하면
+로그아웃·권한 회수 뒤에도 그 PC 브라우저 디스크에 실명·직인 이미지가 남는다 → 2026-12-08 사용자 결정 B: 브라우저 캐시는 쓰지 않고
+서버 안에서만 아낀다.
+
+- **`/head` 미리보기:** 자르고 줄인 JPEG를 `DATA_DIR/head/<철>/<쪽>/<원본 mtime_ns>-<원본 크기>.jpg`에 두고 다시 쓴다. 쪽을 다시 올리면
+  이름이 달라져 새로 만들고 옛 파일은 지운다(다시 올리기 `_place`도 그 쪽 미리보기를 지운다). 원본이 없으면 저장본을 내보내지 않는다.
+  철 지우기(`store.purge_files`)에 포함. 원본을 읽은 뒤 철이 지워지거나 쪽이 바뀌면(또는 `purging`·`uploading` 표시 중이면) 저장 전후로
+  다시 보고 저장본을 남기지 않는다.
+- **검색어 임베딩:** `app/llm.py embed_query` — 프로세스 메모리 LRU(`QUERY_EMBED_CACHE_SIZE` 기본 256, 0 = 끔), 들어온 지
+  `QUERY_EMBED_CACHE_TTL`초(기본 3600) 지난 항목은 다음 검색(찾기·넣기) 때 모두 지움. 키 = 제공자·주소·모델·차원·사용자·검색어. 사용자 사이에는 나누지 않는다 —
+  벡터 자체는 권한 필터 앞 단계라 남의 문서를 보여 주지 않지만, 맞으면 빨라지는 것으로 다른 사람이 최근 그 검색어를 찾았는지
+  알아낼 수 있다(시간 부채널). API(`/search`)와 워커(`/ask`)는 프로세스가 달라 캐시도 따로. 클라우드 여러 파드에서 나누려면
+  https://github.com/reddol18/docflow/issues/16 의 Redis에 두되 같은 키·TTL로.
+- **폴링 ETag/304:** `GET /volumes`·`/volumes/{vol}`·`/volumes/{vol}/documents`가 본문 SHA-256 앞 32자로 `ETag`를 달고,
+  `If-None-Match`가 같으면 본문 없이 304. 경로 함수 안(인증·권한·철 이름 확인 뒤)에서만 304 — 로그인 없으면 401. 지금 화면은
+  `fetch(cache:"no-store")`라 `If-None-Match`를 보내지 않아 효과가 없다 — 화면이 ETag를 직접 들고 묻게 되면(SWR,
+  https://github.com/reddol18/docflow/issues/18) 전송량이 준다.
+
+도구 비교 (2026-12-08):
+
+| | 손으로 (고름) | [fastapi-cachex](https://pypi.org/project/fastapi-cachex/) | [fastapi-cache2](https://pypi.org/p/fastapi-cache2) |
+|---|---|---|---|
+| 하는 일 | 위 세 가지만, 코드 약 80줄 | GET 데코레이터로 `Cache-Control`·ETag·304, 응답 저장(메모리·Redis·Memcached) | 응답 저장(메모리·Redis 등) + `Cache-Control`·ETag |
+| 결정 B와 맞나 | 맞음 — 헤더는 전역 no-store 그대로 | 핵심 기능이 `Cache-Control` 붙이기라 전역 미들웨어와 겹침, 쓸 수 있는 것은 304뿐 | 같음 |
+| `/head` 디스크 저장 | 원본 mtime·크기로 무효화 | 응답 저장은 메모리·외부 저장소 — 쪽 이미지를 Redis·메모리에 두게 됨 | 같음 |
+| 검색어 임베딩 | 함수 단위·사용자별 키 | 경로 응답 단위라 POST `/search`(본문)·워커 `/ask`에 맞지 않음 | 같음 |
+| 동기 `def` 경로 | 상관없음 | 확인 안 함 — 고르지 않아 더 보지 않음 | 확인 안 함 |
+| 의존성 | 없음 | 0.x — 버전 고정·lock·라이선스 확인 필요 | 2024-07(0.2.2) 이후 릴리스 없음 |
+
+→ 새 의존성 없이 손으로. 결정 B에서는 도구의 핵심(브라우저 캐시 헤더)을 쓰지 않고, 남는 일(디스크 저장·함수 캐시)은 도구가 하지 않는다.
+
 ## 4. 비용
 
 모든 GPT 호출은 Postgres `usage` 표에 토큰·비용(예산 `scope`, 검색·질문은 부른 사람 `user_id`)을 남긴다.
