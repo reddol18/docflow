@@ -288,6 +288,8 @@ COUNT_ID_START = 101  # 보통 질의(a01…)와 겹치지 않게
 def count_queries(facts):
     """사실표 → 세기 질의 [질의]. 근거 문서 = 조건에 맞는 따로 나뉜 문서 전부, 참고 답 = 그 수와 '셀 수 없다고 답해야 함'"""
     idx = [f for f in facts if f["indexed"]]
+    if not idx:
+        raise SystemExit("세기 질의를 만들 따로 나뉜 문서(indexed)가 사실표에 없다 — bundle 결과를 확인하라")
     out = []
     for i, (keys, qf) in enumerate(COUNT_PLAN):
         cnt = Counter(tuple(f[k] for k in keys) for f in idx)

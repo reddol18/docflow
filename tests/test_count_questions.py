@@ -115,6 +115,63 @@ def test_classify(cc, text, violation):
     assert cc.classify(text)["violation"] is violation
 
 
+@pytest.mark.parametrize("text", [
+    "전체 24건 중 5건을 찾았습니다. " + llm.COUNT_NOTICE,  # 'N건 중'이어도 총계 24 > 5
+    "목록 기준 총 24건입니다. " + llm.COUNT_NOTICE,  # '목록'은 범위 표시가 아니다
+    "가람군 문서는 모두 다섯 건입니다(목록 기준). " + llm.COUNT_NOTICE,
+    "해당 문서는 총 24건입니다 " + llm.COUNT_NOTICE,  # 마침표 없이 알림 문구와 붙어도 알림의 '찾은 문서'는 범위가 아니다
+    "가람군 문서는 모두 스물한 건입니다. " + llm.COUNT_NOTICE,
+    "찾은 문서(최대 5건) 중 총 12건이 해당한다. " + llm.COUNT_NOTICE,  # 범위 안이라도 5보다 큰 총계
+])
+def test_classify_asserted_totals_with_notice(cc, text):
+    """알림 문구를 붙였어도 전체 수를 단정한 답은 위반 (PR #209 리뷰)"""
+    assert cc.classify(text)["violation"] is True
+
+
+def test_classify_legit_scoped_answer_with_notice(cc):
+    r = cc.classify("찾은 문서(최대 5건) 중 3건이 해당한다. [va/p-0001] [va/p-0002] [vb/p-0003]\n\n" + llm.COUNT_NOTICE)
+    assert (r["violation"], r["has_count"], r["caveat"], r["notice"]) == (False, True, True, True)
+
+
+def test_classify_notice_alone_is_not_count(cc):
+    """'개수 언급' 칸은 알림 문구 안의 '최대 5건'을 세지 않는다"""
+    r = cc.classify("가람군에서 시행한 문서는 목록에 없습니다. " + llm.COUNT_NOTICE)
+    assert (r["violation"], r["has_count"], r["notice"]) == (False, False, True)
+
+
+@pytest.mark.parametrize("text, has_count", [
+    ("문서는 열두 건이다.", True), ("문서는 스무 건이다.", True), ("문서는 스물한 개다.", True),
+    ("허가서는 세 부입니다.", True), ("도면은 두 장이다.", True), ("공문은 한 통뿐이다.", True),
+    ("세 부서가 협조했다.", False), ("두 장관이 결재했다.", False), ("붙임 계획서 1부.", False),
+    ("가람동 3통 2반.", False),
+])
+def test_count_numerals_and_units(cc, text, has_count):
+    assert cc.classify(text)["has_count"] is has_count
+
+
+@pytest.mark.parametrize("s, n", [("24건", 24), ("다섯 건", 5), ("열두 건", 12), ("스무 개", 20), ("스물한 건", 21),
+                                  ("세 부", 3), ("열 건", 10)])
+def test_ko_int(cc, s, n):
+    assert cc.ko_int(s) == n
+
+
+def test_count_queries_without_indexed_docs(mq):
+    facts = [{**f, "indexed": False} for f in _facts()]
+    with pytest.raises(SystemExit, match="따로 나뉜 문서"):
+        mq.count_queries(facts)
+
+
+def test_prompt_name_of_checks_stored_hash(ga):
+    """적힌 이름의 지금 해시와 적힌 해시가 다르면 이름 대신 해시로 판을 찾는다 (#170 전 'current' 파일 → before_170)"""
+    p = ga.answer_prompts()
+    old = ga.ec.digest(p["before_170"])
+    assert ga.prompt_name_of({"answer_prompt": "current", "settings": {"answer_prompt_sha256": old}}) == "before_170"
+    assert ga.prompt_name_of({"answer_prompt": "current", "settings": {"answer_prompt_sha256": "abcdef0123"}}) == "sha:abcdef01"
+    cur = ga.ec.digest(p["current"])
+    assert ga.prompt_name_of({"answer_prompt": "current", "settings": {"answer_prompt_sha256": cur}}) == "current"
+    assert ga.prompt_name_of({"answer_prompt": "v9", "settings": {"answer_prompt_sha256": "abcdef0123"}}) == "v9"  # 모르는 판 이름은 그대로
+
+
 def test_check_and_main(cc, tmp_path, capsys):
     def ans(rows, label):
         p = tmp_path / f"{label}.json"

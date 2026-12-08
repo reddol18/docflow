@@ -56,11 +56,17 @@ def answer_prompts():
 
 
 def prompt_name_of(answers):
-    """답변 파일의 지시문 판 이름 — 이름이 없는 옛 파일(#21)은 지시문 해시로 찾고, 모르면 'sha:<앞 8자>'"""
-    if answers.get("answer_prompt"):
-        return answers["answer_prompt"]
+    """답변 파일의 지시문 판 이름 — 이름이 없는 옛 파일(#21)은 지시문 해시로 찾고, 모르면 'sha:<앞 8자>'.
+    적힌 이름이 아는 판인데 적힌 해시가 그 판의 지금 해시와 다르면(그 판 글이 바뀐 뒤의 옛 파일 — 예: #170 전의 'current')
+    이름을 믿지 않고 해시로 다시 찾는다"""
+    name = answers.get("answer_prompt")
     sha = (answers.get("settings") or {}).get("answer_prompt_sha256") or ""
-    for name, text in answer_prompts().items():
+    if name and not sha:
+        return name
+    prompts = answer_prompts()
+    if name and (name not in prompts or ec.digest(prompts[name]) == sha):
+        return name
+    for name, text in prompts.items():
         if ec.digest(text) == sha:
             return name
     return f"sha:{sha[:8]}"
