@@ -22,8 +22,9 @@ ARG DOCFLOW_URL=http://docflow:8000
 ARG NEXT_PUBLIC_MASK_IMAGES=0
 ENV DOCFLOW_URL=$DOCFLOW_URL NEXT_PUBLIC_MASK_IMAGES=$NEXT_PUBLIC_MASK_IMAGES
 # 개발 의존성을 빼고, 실행 단계로 옮길 것만 /out에 모아 권한을 여기서 맞춘다 (실행 단계에서 chmod -R 하면 모든 파일이 층에 한 번 더 실린다)
+# public/은 지금 비어 있어 git에 없다 (기본 템플릿 그림 삭제, https://github.com/reddol18/docflow/issues/36) — 없으면 만들어 cp가 멈추지 않게
 RUN npx next build && npm prune --omit=dev --no-audit --no-fund \
-    && rm -rf .next/cache && mkdir -p /out .next/cache \
+    && rm -rf .next/cache && mkdir -p /out .next/cache public \
     && cp -a package.json next.config.ts tsconfig.json node_modules public .next tls-proxy.mjs /out/ \
     && chmod -R u=rwX,go=rX /out
 
