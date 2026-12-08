@@ -472,8 +472,15 @@ https://github.com/reddol18/docflow/pull/130 에서 운영 추출 메시지에 �
 끝말 앞 한글 3~12자(사이 공백 허용 — OCR이 '새벌도도 로관리사업소'처럼 띄움)여야 하고, 앞이 2자 이하('우리 사업소'·'책임연구원')거나
 '우리·귀·본·당·해당·관할·소속·각 '으로 시작하는 줄은 받지 않는다. 센터·사무소·위원회처럼 본문·수신 줄에 흔한 끝말과 국가 기관(경찰서·세무서)은
 뺐다 — 실제 7철 OCR에서 이 끝말들로 끝나는 짧은 줄은 머리부 높이 비시작 쪽에 0건, '경찰서'는 정답 밖 쪽 머리부에 1건 있었다(수만 셈).
-측정은 저장된 쪽 OCR(`ocr_platform`)을 운영 split(`layout.is_start`)으로 다시 나눈 사본 work(저장소 밖)에 `eval/forms_compare.py`를 저장된 응답으로 돌렸다
-(김해 w47 `results_gpt41mini.json`, c8 `results.json`). 새로 찾은 시작 쪽은 저장 응답이 없어 칸은 빈 추출(읽기 실패 1)로 셌다.
+측정은 `eval/resplit_boundary.py` — 저장된 쪽 OCR(`ocr_platform`)을 운영 split(`layout.is_start`)으로 다시 나눔(`--org before`는 #173 전 정규식,
+before가 저장 결과를 그대로 재현함을 확인). 실제 7철은 `score`(수·쪽 번호만 찍음), 합성은 `synth`로 다시 나눈 사본 work(저장소 밖)에
+`eval/forms_compare.py`를 저장된 응답으로 돌렸다 (김해 w47 `results_gpt41mini.json`, c8 `results.json`). 새로 찾은 시작 쪽은 저장 응답이 없어
+칸은 빈 추출(읽기 실패 1)로 셌다.
+- **재현 (doc_platform 폴더, `$py` = `uv run --no-project --with-requirements requirements-test.txt python -I -X utf8`):**
+  `$py eval/resplit_boundary.py score --work ..\work [--org before]` (실제 7철) ·
+  `$py eval/resplit_boundary.py synth --src ..\work_synth\c8\work --dst <새 폴더> [--org before]` →
+  `$py eval/forms_compare.py --work <새 폴더> --results ..\work_synth\c8\work\promptfoo\results.json --out <폴더> --name <이름>`
+  (김해 합성은 `--src ..\work_synth\w47`, `--results ..\work_synth\w47\promptfoo\results_gpt41mini.json`).
 
 | 측정 | #173 전 | #173 뒤 |
 |---|---|---|
@@ -485,7 +492,8 @@ https://github.com/reddol18/docflow/pull/130 에서 운영 추출 메시지에 �
 - 찾은 쪽: `SYNTH0804A-1997-0001-0003`(시행일자 오독 `시헬일자` + 기관명 줄 → 이제 ORG+DOCNO). 남은 1건 `SYNTH0803A-1992-0001-0004`는
   머리부 OCR이 깨져 신호 0개라 기관명 규칙으로는 못 잡는다.
 - 칸(4칸) 수는 새 문서에 추출 응답이 없어 그대로다 (OpenAI 다시 안 부름).
-- 시험: `tests/test_layout_org.py` (기관명 꼴, 본문 속 언급·서명란·짧은 줄이 머리부 신호가 아님).
+- 시험: `tests/test_layout_org.py` (기관명 꼴, 본문 속 언급·서명란·짧은 줄이 머리부 신호가 아님),
+  `tests/test_resplit_boundary.py` (지어낸 작은 합성 work로 전/후 경계·사본 platform, OCR 글자를 찍지 않음, 실제 자료 경로 거부).
 
 **조건 2 — 규칙이 틀린 합성 쪽만 gpt-4.1-mini 비전** (`eval/forms_vision.py`, 운영 경로에 넣지 않음, 쪽 이미지 detail high).
 대상 = 위 실행에서 운영 split이 틀린 쪽(경계)과 4칸이 하나라도 틀린 정답 시작 쪽(칸). 떨어지는 양식이 없어 대상 양식은 없지만,
