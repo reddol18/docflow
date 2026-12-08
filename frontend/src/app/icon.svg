@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- docflow 탭 아이콘: slate-800 둥근 사각형 + 흰 굵은 D. 글꼴 대신 경로라 16px에서도 같은 모양 (favicon.ico는 frontend/scripts/make_favicon.py가 같은 도형으로 만든다) -->
+  <rect width="32" height="32" rx="6" fill="#1e293b"/>
+  <path fill="#ffffff" fill-rule="evenodd" d="M8 6H16A10 10 0 0 1 16 26H8ZM12 10V22H16A6 6 0 0 0 16 10Z"/>
+</svg>
