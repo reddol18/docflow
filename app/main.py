@@ -1870,7 +1870,7 @@ def refund_quota(key, route, wins):
 
 # ---------- 검색·질문 질의는 요청 본문으로 (https://github.com/reddol18/docflow/issues/131, ASVS V8.3.1) ----------
 # 질의 글(q)이 URL에 실리면 브라우저 기록·앞단 프록시·인그레스 접근 로그에 남는다 → POST JSON 본문으로 받는다.
-# 옛 GET ?q= 경로는 한 판 동안 남기고(경고 로그, 질의 글 없이) 다음 판에서 지운다.
+# 옛 GET ?q= 경로는 한 판 동안 남기고(경고 로그, 질의 글 없이) 다음 판에서 지운다 — 쿠키 세션이면 GET이어도 CSRF를 본다.
 # POST라 쿠키 세션이면 CSRF 머리(X-Docflow-CSRF)가 필요하고(auth.resolve), 변경 경로처럼 감사 행(search·ask)을 남긴다 —
 # 감사에는 질의 글자 수·결과 개수만 (질의 글은 남기지 않는다).
 class QueryIn(BaseModel):
@@ -1883,12 +1883,16 @@ class SearchIn(QueryIn):
     k: int = Field(10, ge=1, le=50)
 
 
-def _legacy_query_get(route, user):
-    """옛 GET ?q= 경로를 썼다는 경고 — 누가 썼는지만, 질의 글·URL 질의 문자열은 싣지 않는다"""
+def _legacy_query_get(route, request, user):
+    """옛 GET ?q= 경로: 경고 줄(사용자 id만 — 질의 글·URL 질의 문자열·이름은 싣지 않는다)과 CSRF 확인.
+    GET은 auth.SAFE_METHODS라 resolve가 CSRF를 보지 않고, Lax 쿠키는 다른 사이트의 최상위 이동에도 실린다 → 다른 사이트가
+    로그인한 사용자의 호출 제한·예산을 쓰고 답 기록에 질문을 심을 수 있다. 그래서 쿠키 세션이면 POST처럼 X-Docflow-CSRF 또는
+    Sec-Fetch-Site same-origin을 요구한다 (호출 제한을 세기 전에). Bearer 토큰·개발 모드는 그대로"""
     who = getattr(user, "id", None)
-    who = who if who is not None else f"name:{getattr(user, 'username', 'dev')}"
-    print(f"[deprecated] GET /{route}?q= 사용 — POST /{route} 본문으로 바꿀 것 (다음 판에서 지움). user {who}",
-          file=sys.stderr, flush=True)
+    print(f"[deprecated] GET /{route}?q= 사용 — POST /{route} 본문으로 바꿀 것 (다음 판에서 지움). "
+          f"user {who if who is not None else '-'}", file=sys.stderr, flush=True)
+    if auth.MODES and auth._token(request)[1]:
+        auth.check_csrf(request)
 
 
 @app.post("/search")
@@ -1901,10 +1905,10 @@ def search_post(body: SearchIn, user: Viewer):
 
 
 @app.get("/search", deprecated=True)
-def search_get(q: Annotated[str, Query(min_length=1, max_length=Q_MAX)], user: Viewer, year_from: int | None = None,
-               year_to: int | None = None, k: Annotated[int, Query(ge=1, le=50)] = 10):
+def search_get(request: Request, q: Annotated[str, Query(min_length=1, max_length=Q_MAX)], user: Viewer,
+               year_from: int | None = None, year_to: int | None = None, k: Annotated[int, Query(ge=1, le=50)] = 10):
     """옛 경로 (https://github.com/reddol18/docflow/issues/131) — 다음 판에서 지운다"""
-    _legacy_query_get("search", user)
+    _legacy_query_get("search", request, user)
     return search(q, user, year_from, year_to, k)
 
 
@@ -1983,10 +1987,10 @@ def ask_post(body: QueryIn, user: Viewer):
 
 
 @app.get("/ask", deprecated=True)
-def ask_get(q: Annotated[str, Query(min_length=1, max_length=Q_MAX)], user: Viewer, year_from: int | None = None,
-            year_to: int | None = None):
+def ask_get(request: Request, q: Annotated[str, Query(min_length=1, max_length=Q_MAX)], user: Viewer,
+            year_from: int | None = None, year_to: int | None = None):
     """옛 경로 (https://github.com/reddol18/docflow/issues/131) — 다음 판에서 지운다"""
-    _legacy_query_get("ask", user)
+    _legacy_query_get("ask", request, user)
     return ask(q, user, year_from, year_to)
 
 

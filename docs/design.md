@@ -127,6 +127,9 @@ Windows ─(ssh 터널 → kubectl port-forward)→ docs 네임스페이스 (k3s
 브라우저 기록·앞단 프록시·인그레스 접근 로그에 남지 않게. POST라 쿠키 세션이면 `X-Docflow-CSRF` 머리가 필요하고, 호출 제한·예산은
 GET 때와 같은 셈(`rate_limited`)을 거친다. 감사 행 `search`·`ask`에는 질의 글자 수·결과 수만. 옛 `GET /search?q=`·`GET /ask?q=`는
 한 판만 남기고(OpenAPI `deprecated`, 쓰면 서버 로그 `[deprecated]` 줄 — 사용자 id만, 질의 글 없음) 다음 판에서 지운다.
+옛 GET도 쿠키 세션이면 CSRF 머리를 본다 — Lax 쿠키는 다른 사이트의 최상위 이동에도 실려, 막지 않으면 다른 사이트가 로그인한
+사용자의 호출 제한·예산을 쓰고 답 기록에 질문을 심을 수 있다. 읽기 전용 외부 공개(`DOCFLOW_READONLY=1`)도 `POST /api/search`·
+`/api/ask`는 열어 둔다 (`frontend/src/lib/readonly.ts`). API와 화면은 함께 배포한다 (새 화면은 POST만 부른다).
 검색 화면 주소도 질의를 싣지 않는다 (예전 `/search?q=…`로 열면 바로 검색하던 기능은 뺐다).
 | `GET /graph` | 흐름 그림 (mermaid) |
 | `GET /volumes/{vol}/kinds` | 문건 종류별 목록·제외·미분류·면수 대조 (스키마에 kinds가 있을 때만) |

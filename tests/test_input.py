@@ -162,6 +162,65 @@ def test_search_ask_post_needs_csrf_with_cookie(main, monkeypatch, ask_inline):
     assert taken == ["search", "search", "ask", "ask"]
 
 
+def test_legacy_get_needs_csrf_with_cookie(main, monkeypatch, ask_inline, capsys):
+    """옛 GET /search?q=·/ask?q=도 쿠키 세션이면 CSRF 머리를 본다 — GET은 auth.SAFE_METHODS라 resolve가 보지 않고, Lax 쿠키는
+    다른 사이트의 최상위 이동(링크·location)에도 실려 호출 제한·예산을 쓰고 답 기록에 질문을 심을 수 있다.
+    거절은 호출 제한을 세기 전. Bearer 토큰은 그대로 (https://github.com/reddol18/docflow/issues/131 리뷰)"""
+    monkeypatch.setattr(main, "hybrid", lambda q, yf, yt, k, user=None, **kw: [])
+    monkeypatch.setattr(main.llm, "answer", lambda q, hits, user_id=None: ("답", []))
+    taken = []
+    monkeypatch.setattr(main.store, "take_quota", lambda key, route, wins: taken.append(route))
+    c = TestClient(main.app)
+    jar = {"cookie": f"{auth.COOKIE}=a; {auth.HTTP_COOKIE}=a"}
+    for path in ("/search", "/ask"):
+        assert c.get(path, params={"q": "가상"}, headers=jar).status_code == 403
+        assert c.get(path, params={"q": "가상"}, headers={**jar, "sec-fetch-site": "cross-site"}).status_code == 403
+    assert taken == []
+    for path in ("/search", "/ask"):
+        assert c.get(path, params={"q": "가상"}, headers={**jar, "x-docflow-csrf": "1"}).status_code == 200
+        assert c.get(path, params={"q": "가상"}, headers={**jar, "sec-fetch-site": "same-origin"}).status_code == 200
+        assert c.get(path, params={"q": "가상"}, headers={"authorization": "Bearer a"}).status_code == 200  # Bearer는 머리 없이
+    assert taken == ["search"] * 3 + ["ask"] * 3
+    err = capsys.readouterr().err
+    assert "[deprecated] GET /search?q= 사용" in err and "user 1" in err and "가상" not in err and "name:" not in err
+
+
+def _capture_audit(main, monkeypatch):
+    rows = []
+    monkeypatch.setattr(main.store, "audit", lambda user, action, vol=None, doc_id=None, result="ok", ts=None, **info:
+                        rows.append((action, result, info)))
+    return rows
+
+
+def test_search_ask_audit_rows_have_no_query(main, monkeypatch, ask_inline):
+    """POST /search·/ask 감사 행: 질의 글자 수·k·결과 수·대기 여부만, 질의 글은 어디에도 없다 — 성공·429·예산 503·검증 422"""
+    secret = "남궁가온 가상 질의"  # 지어낸 이름
+    rows = _capture_audit(main, monkeypatch)
+    monkeypatch.setattr(main, "hybrid", lambda q, yf, yt, k, user=None, **kw: [{"vol": "v1", "doc_id": "d1", "fields": {}}])
+    monkeypatch.setattr(main.store, "load_ocr", lambda vol, doc_id: {"lines": ["가상 본문"]})
+    monkeypatch.setattr(main.llm, "answer", lambda q, hits, user_id=None: ("답", []))
+    monkeypatch.setattr(main.store, "take_quota", lambda *a: None)
+    monkeypatch.setattr(main.store, "refund_quota", lambda *a: None)
+    c = TestClient(main.app)
+    assert c.post("/search", json={"q": secret, "k": 3}, headers=ADMIN).status_code == 200
+    assert c.post("/ask", json={"q": secret}, headers=ADMIN).status_code == 200
+    assert rows[0] == ("search", "ok", {"q_len": len(secret), "k": 3, "hits": 1})
+    assert rows[1] == ("ask", "ok", {"q_len": len(secret), "queued": False})
+    rows.clear()
+    monkeypatch.setattr(main.store, "take_quota", lambda *a: "min")  # 호출 제한 429
+    assert c.post("/search", json={"q": secret}, headers=ADMIN).status_code == 429
+    monkeypatch.setattr(main.store, "take_quota", lambda *a: None)
+
+    def over(*a, **k):
+        raise main.llm.BudgetExceeded("query 예산 한도 (가상)")
+    monkeypatch.setattr(main, "hybrid", over)
+    assert c.post("/ask", json={"q": secret}, headers=ADMIN).status_code == 503
+    assert c.post("/search", json={"q": secret + "가" * main.Q_MAX}, headers=ADMIN).status_code == 422
+    assert [(a, r) for a, r, _ in rows] == [("search", "rejected_429"), ("ask", "error"), ("search", "rejected_422")]
+    assert rows[0][2] == {"q_len": len(secret), "k": 10} and rows[1][2] == {"q_len": len(secret), "code": "budget"}
+    assert "남궁가온" not in repr(rows)
+
+
 def test_search_ask_rate_and_budget_responses(main, monkeypatch, ask_inline):
     """두 경로 모두 호출 제한을 거치고(넘으면 429 + Retry-After), 검색·질문 예산이 차면 503 + 공개 문구
     (https://github.com/reddol18/docflow/issues/7). 실제 셈은 test_budget_pg. POST 본문 경로로

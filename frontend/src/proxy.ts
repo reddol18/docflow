@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { readonlyBlocks } from "./lib/readonly";
 
 // 외부 공개(터널)용 서버에서만 켠다. 환경변수가 없는 로컬 개발 서버는 그대로 통과.
 const AUTH = process.env.DOCFLOW_BASIC_AUTH; // "user:pass"
@@ -48,9 +49,9 @@ export function proxy(req: NextRequest) {
       headers: { "WWW-Authenticate": 'Basic realm="docflow", charset="UTF-8"' },
     }));
   }
-  // 업로드·실행·검토 저장을 막는다 (OpenAI 비용·데이터 변경). 검색·답변(GET)과 로그인·로그아웃은 열어 둔다.
-  const authPath = path === "/api/auth/login" || path === "/api/auth/logout";
-  if (READONLY && api && !authPath && req.method !== "GET" && req.method !== "HEAD") {
+  // 업로드·실행·검토 저장을 막는다 (OpenAI 비용·데이터 변경). 읽기(GET·HEAD), 로그인·로그아웃, 검색·답변(POST /api/search·
+  // /api/ask — 질의를 본문으로, https://github.com/reddol18/docflow/issues/131)은 열어 둔다 (src/lib/readonly.ts)
+  if (READONLY && readonlyBlocks(path, req.method)) {
     return secure(NextResponse.json({ detail: "외부 접속은 읽기 전용입니다" }, { status: 403 }));
   }
   if (api) return secure(NextResponse.next()); // docflow로 넘기면 docflow 헤더가, Next가 답하면(/masked/head) 이것이 간다
