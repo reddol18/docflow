@@ -19,6 +19,12 @@ HAND_PROD_FORMS = ("gimhae", "agency1990", "table1990")
 # 철 이름 표시 (bundle.py): gimhae는 예전 이름 그대로(SYNTH<seed>-<연도>-<번호>), 새 양식은 시드 뒤에 붙인다
 # — 같은 시드 다른 양식이 겹치지 않게
 VOL_TAG = {"gimhae": "", "agency1990": "A", "draft2000": "D", "table1990": "T"}
+# 난이도 (https://github.com/reddol18/docflow/issues/171): base = 예전 그대로(같은 시드 같은 쪽 이미지·정답),
+# real = 실제 AI Hub 88 김해 철에 맞춘 어려운 판(흘림 일련번호·긴 수신과 결재란 낱말 잡음·늘린 제목 문형). real은 김해 양식만
+DIFFICULTIES = ("base", "real")
+DEFAULT_DIFFICULTY = "base"
+HARD_FORMS = ("gimhae",)
+DIFF_TAG = {"base": "", "real": "R"}  # 철 이름 시드 뒤 표시 — 같은 시드의 base 철과 겹치지 않게
 
 
 def form_of(meta):
@@ -27,3 +33,11 @@ def form_of(meta):
     if form not in FORMS:
         raise ValueError(f"모르는 양식 {form!r} (가능: {FORMS})")
     return form
+
+
+def difficulty_of(meta):
+    """meta.json → 난이도. difficulty가 없으면 base (예전 철). 모르는 값이면 ValueError"""
+    d = (meta or {}).get("difficulty") or DEFAULT_DIFFICULTY
+    if d not in DIFFICULTIES:
+        raise ValueError(f"모르는 난이도 {d!r} (가능: {DIFFICULTIES})")
+    return d

@@ -19,11 +19,11 @@
 import functools
 import random
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 if str(Path(__file__).resolve().parent) not in sys.path:  # 파일 경로로 불러와도 옆 forms.py를 찾게
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -73,7 +73,41 @@ APPROVAL_ROLES = [("담당", "계장", "과장", "국장"), ("담당", "계장",
 # 손글씨 칸 (annotation.cell): 한 칸 = hand() 한 번. serial·date는 운영 판독 칸(문서번호 일련번호·시행일자)의 손글씨 부분,
 # 나머지는 운영이 읽지 않는 칸 — 접수란 번호·일자, 서명란 이름(기안자·검토자·결재권자), 붙임 서식 검토자 이름
 SIGN_CELLS = ("sign_drafter", "sign_reviewer", "sign_approver")
-HAND_CELLS = ("serial", "date", "recv_no", "recv_date", *SIGN_CELLS, "sign_attach", "sign_table")  # sign_table: draft2000 머리 표 기안자
+# sign_table: draft2000 머리 표 기안자. sign_serial: 난이도 real 김해 서명란 꼬리 '과-' 뒤 손글씨 일련번호 (hw_compare는 읽지 않는다)
+HAND_CELLS = ("serial", "date", "recv_no", "recv_date", *SIGN_CELLS, "sign_attach", "sign_table", "sign_serial")
+
+# ---------- 난이도 real (https://github.com/reddol18/docflow/issues/171) — 실제 AI Hub 88 김해 철에 맞춘 어려운 판 ----------
+# 값은 모두 지어낸 것. 실제 자료의 값·글자는 보지 않았고, 맞춘 것은 개수(eval/synth/difficulty_counts.py)뿐이다.
+SERIAL_SLANT = 1.25# 일련번호 흘림 세기 (Page.hand slant) — OCR에 일련번호가 그대로 드는 비율을 실제(약 1/3)에 맞춘 값
+RECV_WRAP_X = 1400# 수신 값이 이 x를 넘으면 다음 줄로 (오른쪽 접수란 앞) — 긴 수신은 두 줄이 되고 그 사이에 접수란 낱말이 낀다
+RECV_NOISE_P = 0.3 # 수신 값 바로 뒤에 결재란 낱말(직위·전결)을 붙여 쓰는 비율
+RECV_SEAL_P = 0.3# 수신 값 위에 결재 도장(붉은 이름 도장)이 겹치는 비율
+APPROVAL_NOISE = ["담당", "계장", "과장", "국장", "전결", "대결", "협조", "주무", "결재"]
+ROAD = ["중앙로", "새터길", "솔내로", "가람대로", "누리길", "한들로"]
+# 제목 문형: 예전 5종(CASES[1] + 꼬리) 대신 아래 틀 + 지어낸 주제. 따옴표·괄호·차수·연도가 섞인 긴 제목
+TOPICS = ["불법 옥외광고물 일제 정비", "도로 굴착 복구 공사", "공장 등록 사항 변경", "식품접객업소 위생 점검", "무허가 건축물 단속",
+          "하천 점용료 부과", "농지 전용 허가 사후 관리", "택지 개발 예정 지구 지정", "주차장 설치 기준 완화", "소규모 공사 계약 집행",
+          "민원 처리 기간 단축", "청사 시설 보수", "환경오염 배출 시설 점검", "지적 재조사 측량", "공공 근로 사업 추진"]
+TITLE_FORMS = [
+    "{case} 신청에 대한 보완 요구",
+    "'{case}' 신청 서류 반려",
+    "{topic} 추진 계획 알림",
+    "{year}년도 {topic} 계획 보고",
+    "{topic} 관련 질의 회신",
+    "\"{topic}\" 시행에 따른 협조 요청",
+    "{company} {case} 관련 민원 회신 (제{n}차)",
+    "{road} 일원 {case} 현지 조사 결과",
+    "{topic} 실적 보고 ({month}월분)",
+    "{case} 처리 지연 사유 통보 및 협조 의뢰",
+    "{dept} 소관 {topic} 지도 점검 결과 통보",
+    "{case} 이의 신청에 대한 재검토 결과",
+    "{topic}에 따른 의견 조회",
+    "{case} 처리 지침 시달 ({law})",
+    "{case} 신청인 {rep} 제출 서류 검토 의견",
+    "{case}·{case2} 일괄 처리 결과 알림",
+    "{year}. {month}. {topic} 회의 결과 보고",
+    "{topic} 대상 업체 현황 제출 (재촉)",
+]
 
 
 def person(r):
@@ -148,10 +182,13 @@ class Page:
                   "textType1", None)
         return x
 
-    def hand(self, xy, s, size, fld=None, cell=None):
+    def hand(self, xy, s, size, fld=None, cell=None, slant=0.0):
         """손글씨: 글자마다 크기·기울기·위치를 흔든다. 띄어쓰기 단위로 상자.
         cell: 손글씨 칸 이름(HAND_CELLS) — 한 번 부른 글(s)이 칸 하나다.
-        비전 판독 비교(https://github.com/reddol18/docflow/issues/80 조건 4)의 정답 단위"""
+        비전 판독 비교(https://github.com/reddol18/docflow/issues/80 조건 4)의 정답 단위.
+        slant > 0이면 흘림(_cursive, 난이도 real). 0이면 예전 그대로 (난수 순서도 같다)"""
+        if slant > 0:
+            return self._cursive(xy, s, size, fld, cell, slant)
         r = self.r
         x, y = xy
         for w in s.split(" "):
@@ -169,6 +206,47 @@ class Page:
                 tb = tile.getbbox() or (0, 0, 1, 1)
                 boxes.append((ox + tb[0], oy + tb[1], ox + tb[2], oy + tb[3]))
                 x = ox + tb[2] + r.uniform(-2, 6)
+            self._add(w, (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                          max(b[2] for b in boxes), max(b[3] for b in boxes)), "handwritten", fld, cell)
+            x += size * r.uniform(0.35, 0.6)
+        return x
+
+    def _cursive(self, xy, s, size, fld, cell, slant):
+        """흘림 손글씨 (난이도 real, https://github.com/reddol18/docflow/issues/171): 글자마다 크기를 더 흔들고, 오른쪽으로 눕히고(기울임),
+        가로로 눌러 붙이고(다음 글자와 겹침), 획을 굵게 하고, 앞 글자 끝과 이음 획을 긋는다. slant가 클수록 세다.
+        상자·annotation은 hand와 같은 꼴 (띄어쓰기 단위, cell)"""
+        r = self.r
+        x, y = xy
+        for w in s.split(" "):
+            if not w:
+                continue
+            boxes, prev = [], None
+            for ch in w:
+                f = self._font(self.hand_font, int(size * r.uniform(0.85, 1.0 + 0.25 * slant)))
+                bb = f.getbbox(ch)
+                tw, th = bb[2] - bb[0] + 12, bb[3] - bb[1] + 12
+                tile = Image.new("L", (tw, th), 0)
+                ImageDraw.Draw(tile).text((6 - bb[0], 6 - bb[1]), ch, font=f, fill=255)
+                if r.random() < 0.6 * slant:  # 볼펜을 눌러 쓴 굵은 획
+                    tile = tile.filter(ImageFilter.MaxFilter(3 if r.random() < 0.7 else 5))
+                sh = r.uniform(0.15, 0.45) * slant  # 오른쪽으로 눕힘 (위가 오른쪽)
+                tile = tile.transform((tw + int(sh * th), th), Image.AFFINE, (1, sh, -sh * th, 0, 1, 0),
+                                      resample=Image.BICUBIC)
+                sq = r.uniform(1 - 0.35 * slant, 1.0)  # 가로로 눌림
+                tile = tile.resize((max(4, int(tile.size[0] * sq)), tile.size[1]), Image.BICUBIC)
+                a = 7 + 10 * slant
+                tile = tile.rotate(r.uniform(-a, a), expand=True, resample=Image.BICUBIC)
+                ox, oy = int(x), int(y + r.uniform(-5 - 8 * slant, 5 + 8 * slant) + (size - tile.size[1]) * 0.5)
+                self.img.paste(Image.new("RGB", tile.size, self.ink), (ox, oy), tile)
+                tb = tile.getbbox() or (0, 0, 1, 1)
+                box = (ox + tb[0], oy + tb[1], ox + tb[2], oy + tb[3])
+                if prev is not None and r.random() < 0.7 * slant:  # 앞 글자 끝에서 이 글자 머리로 잇는 획
+                    self.d.line([(prev[2] - 4, prev[1] + (prev[3] - prev[1]) * r.uniform(0.4, 0.9)),
+                                 (box[0] + 6, box[1] + (box[3] - box[1]) * r.uniform(0.1, 0.5))],
+                                fill=self.ink, width=max(3, size // 20))
+                boxes.append(box)
+                prev = box
+                x = box[2] + r.uniform(-2 - 16 * slant, 4)
             self._add(w, (min(b[0] for b in boxes), min(b[1] for b in boxes),
                           max(b[2] for b in boxes), max(b[3] for b in boxes)), "handwritten", fld, cell)
             x += size * r.uniform(0.35, 0.6)
@@ -222,6 +300,7 @@ class Case:
     title: str
     form: str = "gimhae"
     org: str = ""  # 발신 기관 (agency1990·draft2000). gimhae는 city
+    hard: bool = False  # 난이도 real (#171) — 흘림 일련번호·수신 줄 잡음·서명란 꼬리 손글씨
 
     @property
     def docno(self):
@@ -252,6 +331,38 @@ class Case:
     def us(self):
         """본문의 '우리 시' 자리"""
         return {"agency1990": "우리 사업소", "draft2000": "우리 시"}.get(self.form, "우리 시")
+
+
+def hard_recipient(r, c):
+    """난이도 real 수신 (지어낸 값): 주소·상호·대표가 붙은 긴 수신이 많다 — 실제 김해 철 수신 평균 길이(공백 뺀 16자 안팎)에 맞춘 분포"""
+    road = f"{c.city} {r.choice(ROAD)} {r.randint(1, 300)}"
+    k = r.random()
+    if k < 0.40:
+        return f"{road} 주식회사 {c.company} 대표 {c.rep}"
+    if k < 0.55:
+        return f"주식회사 {c.company} 대표이사 {c.rep}"
+    if k < 0.70:
+        return f"{road}번지 {c.rep} 귀하"
+    if k < 0.78:
+        return f"{c.city}{'수' if c.city.endswith('군') else '장'} (참조 : {r.choice(DEPT)[1]}장)"
+    if k < 0.88:
+        return f"{c.company} 대표 {c.rep} (공장장 {person(r)})"
+    if k < 0.93:
+        return "내부결재"
+    return "수신처 참조"
+
+
+def hard_title(r, c):
+    """난이도 real 제목 (지어낸 값): TITLE_FORMS 틀에 지어낸 주제·사건·회사를 넣는다"""
+    case2 = r.choice([x for x in CASES if x != c.case])
+    return r.choice(TITLE_FORMS).format(
+        case=c.case[0], case2=case2[0], topic=r.choice(TOPICS), company=c.company, rep=c.rep, year=c.year,
+        month=c.month, n=r.randint(2, 4), road=r.choice(ROAD), dept=c.dept[1], law=c.case[2])
+
+
+def harden(r, c):
+    """base 문서 한 건 → 난이도 real 문서. base 난수를 다 뽑은 뒤 r에서 더 뽑는다 (base 철의 난수 순서는 그대로)"""
+    return replace(c, recipient=hard_recipient(r, c), title=hard_title(r, c), hard=True)
 
 
 def new_case(r, city=None, year=None):
@@ -350,13 +461,16 @@ def first_page(c, fonts, r, typewriter=False, cont=False, attach=False):
     lx, vx, y0, step = 170, 470, 450, 95
     p.spaced((lx, y0), "문서번호", 46, letter_gap=4)
     xe = p.text((vx, y0), f"{c.dept[0]} {c.classno}-", 50, fld="docno")
-    p.hand((xe, y0 - 18), c.serial, 78, fld="docno", cell="serial")
+    p.hand((xe, y0 - 18), c.serial, 78, fld="docno", cell="serial", slant=SERIAL_SLANT if c.hard else 0.0)
     p.spaced((lx, y0 + step), "시행일자", 46, letter_gap=4)
     xe = p.hand((vx, y0 + step - 18), f"{c.year % 100}. {c.month}. {c.day}.", 78, fld="date", cell="date")
     p.text((xe + 30, y0 + step), "( 보존 : 3년 )", 40)
     p.spaced((lx, y0 + 2 * step), "(경 유)", 46, letter_gap=8)
     p.spaced((lx, y0 + 3 * step), "수 신", 46, letter_gap=30)
-    p.text((vx, y0 + 3 * step), c.recipient, 48, fld="recipient")
+    if c.hard:
+        hard_recipient_line(p, c, r, vx, y0 + 3 * step)
+    else:
+        p.text((vx, y0 + 3 * step), c.recipient, 48, fld="recipient")
     p.spaced((lx, y0 + 4 * step), "참 조", 46, letter_gap=30)
 
     bx0, by0, bx1, by1 = 1450, 440, W - 160, 880  # 접수란
@@ -378,7 +492,7 @@ def first_page(c, fonts, r, typewriter=False, cont=False, attach=False):
 
     p.line((150, 960), (W - 150, 960), 5)
     p.spaced((lx, 1000), "제 목", 50, letter_gap=30)
-    p.text((vx, 1000), c.title, 52, fld="title")
+    p.text((vx, 1000), c.title, fit_size(p, c.title, 52, W - 160 - vx) if c.hard else 52, fld="title")
     p.line((150, 1090), (W - 150, 1090), 2)
 
     lines = body_lines(c, r)
@@ -401,6 +515,35 @@ def first_page(c, fonts, r, typewriter=False, cont=False, attach=False):
     return p
 
 
+def fit_size(p, s, size, width, smallest=36):
+    """s를 width 안에 그릴 인쇄 글자 크기 (size에서 줄여 감, smallest까지)"""
+    while size > smallest and p._font(p.fonts.print, size).getlength(s) + s.count(" ") * size * 0.35 > width:
+        size -= 2
+    return size
+
+
+def hard_recipient_line(p, c, r, vx, y):
+    """난이도 real 수신 줄 (#171): 값이 RECV_WRAP_X를 넘으면 다음 줄로 접고(그 줄 오른쪽 접수란 낱말이 사이에 낀다),
+    값 바로 뒤에 결재란 낱말(직위·전결)을 붙여 쓰거나, 값 위에 결재 도장이 겹친다.
+    칸 값 단어(field recipient)는 정답 순서 그대로 — 이으면 정답"""
+    size = 48
+    f = p._font(p.fonts.print, size)
+    x, yy, boxes = vx, y, []
+    for w in c.recipient.split(" "):
+        if x > vx and x + f.getlength(w) > RECV_WRAP_X:
+            x, yy = vx, yy + 58
+        n0 = len(p.ann)
+        x = p.text((x, yy), w, size, fld="recipient")
+        boxes += [a["box"] for a in p.ann[n0:]]
+    if r.random() < RECV_NOISE_P:  # 결재란 낱말이 같은 줄에 바짝 붙는다
+        nx = boxes[-1][2] + r.randint(14, 40)
+        for word in r.sample(APPROVAL_NOISE, r.randint(1, 2)):
+            nx = p.text((nx, yy + r.randint(-6, 6)), word, r.choice([40, 44, 48])) + r.randint(-10, 20)
+    if r.random() < RECV_SEAL_P:  # 값 위에 겹친 결재 도장
+        b = r.choice(boxes)
+        p.seal(((b[0] + b[2]) // 2 + r.randint(-20, 20), (b[1] + b[3]) // 2), r.choice([84, 96, 110]), person(r))
+
+
 def sign_block(p, c, r, top=2420):
     if c.form == "gimhae":
         p.spaced((W // 2 - 330, top), f"{c.city}장", 96, letter_gap=70)
@@ -415,8 +558,14 @@ def sign_block(p, c, r, top=2420):
         x = 200 + i * 720
         p.text((x, fy + 40), role, 38)
         p.hand((x + 180, fy + 20), person(r), 64, cell=SIGN_CELLS[i])
-    p.text((200, fy + 160), f"{c.dept[1]}-{c.serial}  ( {c.year}. {c.month}. {c.day}. )   접수   "
-                            f"{r.choice(['민원실', '건축과', '종합민원실'])}-{r.randint(1, 999)}", 34)
+    if c.hard:  # 난이도 real: 꼬리의 일련번호도 흘려 쓴 손글씨 — 실제 철은 머리부 밖 OCR에서 일련번호를 더 얻지 못한다
+        xe = p.text((200, fy + 160), f"{c.dept[1]}-", 34)
+        xe = p.hand((xe - 8, fy + 140), c.serial, 54, cell="sign_serial", slant=SERIAL_SLANT)
+        p.text((xe, fy + 160), f"( {c.year}. {c.month}. {c.day}. )   접수   "
+                               f"{r.choice(['민원실', '건축과', '종합민원실'])}-{r.randint(1, 999)}", 34)
+    else:
+        p.text((200, fy + 160), f"{c.dept[1]}-{c.serial}  ( {c.year}. {c.month}. {c.day}. )   접수   "
+                                f"{r.choice(['민원실', '건축과', '종합민원실'])}-{r.randint(1, 999)}", 34)
     p.text((200, fy + 230), f"{c.addr}  /  전화 {r.randint(20, 99)}-{r.randint(1000, 9999)}  /  {r.choice(['공개', '부분공개'])}", 34)
 
 
