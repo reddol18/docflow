@@ -55,7 +55,9 @@ api "http://127.0.0.1:$PORT/volumes/$VOL" >/dev/null
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("사용량(모델별 호출·토큰·비용):", json.dumps(d.get("usage"), ensure_ascii=False))' "$J/body" | tee -a "$LOG"
 [ "$1" = "done" ] || { say "끝 단계가 done이 아님"; exit 1; }
 
-code=$(api -G --data-urlencode "q=$Q" --data-urlencode "k=5" "http://127.0.0.1:$PORT/search")
+# 질의는 POST 본문으로 (URL에 싣지 않는다, https://github.com/reddol18/docflow/issues/131)
+python3 -I -c 'import json,sys; print(json.dumps({"q": sys.argv[1], "k": 5}))' "$Q" > "$J/search.json"
+code=$(api -H 'content-type: application/json' --data @"$J/search.json" "http://127.0.0.1:$PORT/search"); rm -f "$J/search.json"
 say "검색: 검색어 '$Q', 기대 1위 $VOL/$EXPECT → HTTP $code"
 [ "$code" = 200 ]
 python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print("검색 결과", len(r), "건 (vol/doc_id, rrf, vector_rank, keyword_rank):"); [print(" ", x["vol"]+"/"+x["doc_id"], x["rrf"], x["vector_rank"], x["keyword_rank"]) for x in r]' "$J/body" | tee -a "$LOG"

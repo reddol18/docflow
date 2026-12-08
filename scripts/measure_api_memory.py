@@ -66,7 +66,7 @@ try:
             for i in range(min(5, n)):
                 c.get(f"/head/mem{k}/p{k}-{i:03d}", headers=H)  # 검토 화면 쪽 위 이미지 (디코드·줄이기)
         c.get("/volumes", headers=H)
-        ask = c.get("/ask", params={"q": "가상 질문"}, headers=H).status_code  # 워커 없음 → 1초 기다린 뒤 202
+        ask = c.post("/ask", json={"q": "가상 질문"}, headers=H).status_code  # 워커 없음 → 1초 기다린 뒤 202
         print(f"uploads={res} ask={ask} pages_per_upload={len(imgs)} concurrent={par}")
         print(f"after_start={after_start / 2**20:.0f}MiB peak_after_upload={after_up / 2**20:.0f}MiB")
 finally:

@@ -70,7 +70,7 @@ def doc(vol, did, year, flags=None, **f):
 
 def ask(a, user=ADMIN, q="가상 질문"):
     """/ask → 워커 처리 → 결과 조회 (답 id가 붙는다)"""
-    req = a.c.get("/ask", params={"q": q}, headers=user).json()["id"]
+    req = a.c.post("/ask", json={"q": q}, headers=user).json()["id"]
     worker.drain(worker.Worker(q=a.q), kinds=(ASK,))
     r = a.c.get(f"/ask/{req}", headers=user)
     assert r.status_code == 200, r.text
@@ -165,7 +165,7 @@ def test_four_signals_recorded(app, monkeypatch):
                   headers=ADMIN).status_code == 200
     assert c.post("/signals", json={"kind": "requery"}, headers=ADMIN).status_code == 200
     monkeypatch.setattr(main, "hybrid", lambda *a, **k: [])
-    assert c.get("/search", params={"q": f"{NAME} 없는 검색"}, headers=ADMIN).json() == []
+    assert c.post("/search", json={"q": f"{NAME} 없는 검색"}, headers=ADMIN).json() == []
     got = rows("SELECT kind, vote, reason, q, vol, doc_id, rank, answer_id FROM ops_signal ORDER BY id")
     assert [g["kind"] for g in got] == ["vote", "click", "requery", "zero"]
     assert got[0]["vote"] == -1 and got[0]["reason"] == f"{NAME} 틀림" and got[0]["q"] == f"{NAME} 관련 질문"
@@ -385,7 +385,7 @@ def test_fictional_name_not_in_new_paths(app, monkeypatch, capsys):
         assert c.post("/signals", json={"kind": "vote", "answer_id": out["answer_id"], "vote": -1, "reason": f"{NAME} 아님",
                                         "q": f"{NAME}에게 보낸 문서는?"}, headers=ADMIN).status_code == 200
         monkeypatch.setattr(app.main, "hybrid", lambda *a, **k: [])
-        c.get("/search", params={"q": f"{NAME} 검색"}, headers=ADMIN)
+        c.post("/search", json={"q": f"{NAME} 검색"}, headers=ADMIN)
         sid = rows("SELECT id FROM ops_signal WHERE kind = 'vote'")[0]["id"]
         store.save_documents([doc(HIT["vol"], "d1", 1995)])
         assert c.post("/feedback/decide", json={"src": "down", "ref": str(sid), "action": "confirm", "q": "보낸 문서",

@@ -283,7 +283,7 @@ def test_ask_through_queue(app, monkeypatch):
     monkeypatch.setattr(app.main, "hybrid", lambda q, yf, yt, k, user=None: [])
     monkeypatch.setattr(app.main.llm, "answer", lambda q, hits, user_id=None: ("가상 답", []))
     monkeypatch.setattr(app.main, "ASK_WAIT", 0)
-    r = app.c.get("/ask", params={"q": "가상 질문"}, headers=ADMIN)
+    r = app.c.post("/ask", json={"q": "가상 질문"}, headers=ADMIN)
     assert r.status_code == 202
     req = r.json()["id"]
     with store.pool.connection() as c:
@@ -304,7 +304,7 @@ def test_ask_through_queue(app, monkeypatch):
     t = threading.Thread(target=worker.Worker(q=app.q).loop, args=(ASK, stop), daemon=True)
     t.start()
     try:
-        r = app.c.get("/ask", params={"q": "가상 질문 둘"}, headers=ADMIN)
+        r = app.c.post("/ask", json={"q": "가상 질문 둘"}, headers=ADMIN)
     finally:
         stop.set()
         t.join(5)
@@ -312,7 +312,7 @@ def test_ask_through_queue(app, monkeypatch):
     # 예산이 차면 503 (워커가 남긴 코드 → API가 예전과 같은 처리기로)
     monkeypatch.setattr(app.main, "hybrid", lambda *a, **k: (_ for _ in ()).throw(app.main.llm.BudgetExceeded("가상")))
     monkeypatch.setattr(app.main, "ASK_WAIT", 0)
-    req = app.c.get("/ask", params={"q": "가상 셋"}, headers=ADMIN).json()["id"]
+    req = app.c.post("/ask", json={"q": "가상 셋"}, headers=ADMIN).json()["id"]
     worker.drain(worker.Worker(q=app.q))
     r = app.c.get(f"/ask/{req}", headers=ADMIN)
     assert r.status_code == 503 and r.json()["code"] == "budget"
@@ -320,7 +320,7 @@ def test_ask_through_queue(app, monkeypatch):
         assert c.execute("SELECT count(*) AS n FROM ask_request WHERE q <> ''").fetchone()["n"] == 0
     app.q.cfg = replace(app.q.cfg, kinds={**app.q.cfg.kinds, ASK: KindSpec(idle=IDLE, limit=1)})
     app.q.put([NewJob(ASK, ref="x" * 20)])
-    r = app.c.get("/ask", params={"q": "가상 넷"}, headers=ADMIN)
+    r = app.c.post("/ask", json={"q": "가상 넷"}, headers=ADMIN)
     assert r.status_code == 429 and r.headers["retry-after"] == "30"
 
 
@@ -567,7 +567,7 @@ def test_ask_runs_once_even_if_reclaimed(app, monkeypatch, backend, request):
         assert tw.is_alive() and calls == []  # 처리하지 않고 쥔 채 기다림
         return tok, alive, tw
     # 1) 앞선 워커가 끝냄 → 새 워커는 버린다
-    req = app.c.get("/ask", params={"q": "가상 하나"}, headers=ADMIN).json()["id"]
+    req = app.c.post("/ask", json={"q": "가상 하나"}, headers=ADMIN).json()["id"]
     tok, alive, tw = old_holds(req)
     assert runs.ask_done(req, {"answer": "옛 워커", "sources": []}, None, tok)
     alive.clear()
@@ -575,7 +575,7 @@ def test_ask_runs_once_even_if_reclaimed(app, monkeypatch, backend, request):
     assert not tw.is_alive() and calls == []
     assert app.c.get(f"/ask/{req}", headers=ADMIN).json()["answer"] == "옛 워커"
     # 2) 앞선 워커가 사라짐 → 표시가 멈추면 넘겨받아 한 번 처리
-    req = app.c.get("/ask", params={"q": "가상 둘"}, headers=ADMIN).json()["id"]
+    req = app.c.post("/ask", json={"q": "가상 둘"}, headers=ADMIN).json()["id"]
     tok, alive, tw = old_holds(req)
     alive.clear()
     tw.join(10)
@@ -593,7 +593,7 @@ def test_ask_poll_refunds_quota_on_budget(app, monkeypatch):
     real = store.refund_quota
     monkeypatch.setattr(store, "refund_quota", lambda key, route, wins: (refunds.append((key, route, [w[0] for w in wins])),
                                                                           real(key, route, wins)))
-    req = app.c.get("/ask", params={"q": "가상"}, headers=ADMIN).json()["id"]
+    req = app.c.post("/ask", json={"q": "가상"}, headers=ADMIN).json()["id"]
     worker.drain(worker.Worker(q=app.q))
     row = runs.ask_get(req)
     assert app.c.get(f"/ask/{req}", headers=ADMIN).status_code == 503
@@ -674,7 +674,7 @@ def test_ask_lost_lease_does_not_ack(app, monkeypatch, backend, request):
     real_hb = app.q.heartbeat
     monkeypatch.setattr(app.q, "heartbeat", lambda j: (_ for _ in ()).throw(ConnectionError("가상"))
                         if j.consumer == "A" else real_hb(j))
-    req = app.c.get("/ask", params={"q": "가상"}, headers=ADMIN).json()["id"]
+    req = app.c.post("/ask", json={"q": "가상"}, headers=ADMIN).json()["id"]
     ta = threading.Thread(target=worker.Worker(q=app.q, name="A").run_once, args=(ASK,), name="A")
     ta.start()
     time.sleep(IDLE + 0.3)  # A의 Keeper가 잃음으로 본다 (idle - beat 넘게 표시 실패)

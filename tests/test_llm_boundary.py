@@ -467,7 +467,9 @@ def test_mask_linear_time_on_unclosed_quote():
 
 
 def test_access_log_drops_query():
-    """실제 uvicorn으로 앱에 /ask?q=<가상 실명>·/search?q=… 요청 → 접근 로그 줄은 남고 질의 글은 없다"""
+    """실제 uvicorn으로 앱에 옛 GET /ask?q=<가상 실명>·/search?q=…와 POST 본문 {q: <가상 실명>} 요청 → 접근 로그 줄은 남고
+    질의 글은 없다. POST는 질의가 URL에 없다 (https://github.com/reddol18/docflow/issues/131)"""
+    import json
     import logging
     import socket
     import threading
@@ -502,12 +504,20 @@ def test_access_log_drops_query():
                 urllib.request.urlopen(url, timeout=5)  # noqa: S310 — 시험이 띄운 루프백 서버
             except urllib.error.HTTPError:
                 pass  # 로그인 없음(401) — 접근 로그는 상태와 상관없이 남는다
+        for path in ("/ask", "/search"):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method="POST", data=json.dumps({"q": NAME}).encode(),
+                                         headers={"content-type": "application/json"})
+            try:
+                urllib.request.urlopen(req, timeout=5)  # noqa: S310 — 시험이 띄운 루프백 서버
+            except urllib.error.HTTPError:
+                pass
     finally:
         server.should_exit = True
         t.join(5)
         access.removeHandler(grab)
     lines = [r.getMessage() for r in records]
     assert any('"GET /ask?… HTTP/1.1"' in x for x in lines) and any('"GET /search?… HTTP/1.1"' in x for x in lines)
+    assert any('"POST /ask HTTP/1.1"' in x for x in lines) and any('"POST /search HTTP/1.1"' in x for x in lines)
     quoted = urllib.request.quote(NAME)
     assert not any(NAME in x or quoted in x for x in lines)
 

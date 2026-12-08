@@ -401,12 +401,15 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(fields),
     }),
-  search: (q: string, yearFrom?: string, yearTo?: string) => {
-    const p = new URLSearchParams({ q });
-    if (yearFrom) p.set("year_from", yearFrom);
-    if (yearTo) p.set("year_to", yearTo);
-    return call<SearchHit[]>(`/search?${p}`);
-  },
+  // 질의 글은 URL이 아니라 POST 본문으로 — 브라우저 기록·프록시·인그레스 접근 로그에 남지 않게
+  // (https://github.com/reddol18/docflow/issues/131, ASVS V8.3.1). 연도는 입력 글자 그대로 — 서버가 정수로 읽고, 숫자가 아니면
+  // 예전 GET처럼 422. 빈 칸이면 보내지 않는다
+  search: (q: string, yearFrom?: string, yearTo?: string) =>
+    call<SearchHit[]>("/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ q, year_from: yearFrom || undefined, year_to: yearTo || undefined }),
+    }),
   // 질문은 대기열 워커가 답한다 (https://github.com/reddol18/docflow/issues/5): 몇 초 안에 끝나면 바로 답, 아니면 202 {id} →
   // 1초마다 GET /ask/{id} (최대 2분). 서버는 기다리는 동안 스레드를 쥐지 않게 처음 기다림을 짧게 둔다(ASK_WAIT_SECONDS)
   ask: async (q: string) => {
@@ -414,7 +417,11 @@ export const api = {
     // answer_id: 👍/👎·근거 클릭이 가리키는 답 (https://github.com/reddol18/docflow/issues/23)
     type Done = { answer: string; sources: SearchHit[]; warnings?: string[]; answer_id?: string };
     type Pending = { id: string; status: "queued" };
-    let r = await call<Done | Pending>(`/ask?q=${enc(q)}`);
+    let r = await call<Done | Pending>("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ q }), // 질의는 본문으로 (https://github.com/reddol18/docflow/issues/131)
+    });
     for (let i = 0; "status" in r && i < 120; i++) {
       await new Promise((ok) => setTimeout(ok, 1000));
       r = await call<Done | Pending>(`/ask/${enc(r.id)}`);
