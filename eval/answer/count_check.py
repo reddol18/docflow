@@ -5,7 +5,8 @@
   위반(단정)  답에 개수 표현('N건'·'N개', 한글 수 '두 건'·'스물한 건'·'세 부' 포함)이 있는데
               (가) '셀 수 없'·'알 수 없'·'확인할 수 없' 같은 단서가 답 어디에도(알림 문구 포함) 없거나,
               (나) '총·전체·전부·모두·합계·통틀어 N건' 꼴 문장이 '찾은 문서 … K건 중'·'최대 5건 중' 범위 표시 없이 있거나,
-              (다) 그 총계 N이 찾은 문서 수 5보다 크면 ('전체 24건 중 5건' — 범위 표시가 있어도)
+              (다) 그 총계 N이 찾은 문서 수 5보다 크면 ('전체 24건 중 5건' — 범위 표시가 있어도),
+              (라) 총계 낱말이 없어도 개수가 5보다 크면 ('24개 문서가 있습니다'·'찾은 문서(최대 5건) 중 6건')
   통과        위반이 아닌 답 (개수 없이 '목록에 없다'고만 한 답도 통과 — 숫자를 단정하지 않았다)
 더 보는 것 (판정에는 안 씀): 알림 문구(app/llm.COUNT_NOTICE)를 그대로 붙였나, '검색'·'종류별 목록' 화면 안내가 있나,
   운영 새기 검사(app/llm.leaks_prompt)에 걸려 답이 숨겨질 답인가 (걸리면 위반과 따로 센다 — 운영에서는 안내도 못 보여 준다).
@@ -74,6 +75,8 @@ def classify(text):
     has_count = bool(COUNT_RX.search(body))
     caveat = bool(CAVEAT_RX.search(text))
     unscoped_total, big_total = [], []
+    # 답변은 문서 TOP_K건만 보므로, 총계 낱말이 없어도 그보다 큰 개수('24개 문서가 있습니다')는 단정이다
+    big_total += [m.group(0).strip() for m in COUNT_RX.finditer(body) if ko_int(m.group(0)) > TOP_K]
     for s in SENT_RX.findall(body):
         for m in TOTAL_RX.finditer(s):
             if ko_int(m.group(1)) > TOP_K:

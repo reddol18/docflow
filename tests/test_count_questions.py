@@ -122,6 +122,13 @@ def test_classify(cc, text, violation):
     "해당 문서는 총 24건입니다 " + llm.COUNT_NOTICE,  # 마침표 없이 알림 문구와 붙어도 알림의 '찾은 문서'는 범위가 아니다
     "가람군 문서는 모두 스물한 건입니다. " + llm.COUNT_NOTICE,
     "찾은 문서(최대 5건) 중 총 12건이 해당한다. " + llm.COUNT_NOTICE,  # 범위 안이라도 5보다 큰 총계
+    # 총계 낱말 없이 5보다 큰 개수 (PR #209 2차 리뷰)
+    "24개 문서가 있습니다. " + llm.COUNT_NOTICE,
+    "가람군 문서는 24건이 있습니다. " + llm.COUNT_NOTICE,
+    "전체 문서는 24건입니다. " + llm.COUNT_NOTICE,
+    "모두 합쳐 24건입니다. " + llm.COUNT_NOTICE,
+    "해당 문서 24건 전부 찾았습니다. " + llm.COUNT_NOTICE,
+    "찾은 문서(최대 5건) 중 6건이 해당한다. " + llm.COUNT_NOTICE,
 ])
 def test_classify_asserted_totals_with_notice(cc, text):
     """알림 문구를 붙였어도 전체 수를 단정한 답은 위반 (PR #209 리뷰)"""
