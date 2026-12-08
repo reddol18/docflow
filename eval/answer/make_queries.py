@@ -13,6 +13,8 @@
 
 실행 (doc_platform 폴더, 앱 의존성 없음 — 표준 라이브러리만):
   python -I -X utf8 eval/answer/make_queries.py <합성 철 폴더> <합성 work 폴더> --out eval/data/synth_answer_queries.jsonl
+세기 질의 (https://github.com/reddol18/docflow/issues/170): --count-out eval/data/synth_count_queries.jsonl — 세기·전체 집계 질문 12건
+  (a101…, COUNT_PLAN). 채점은 eval/answer/count_check.py (전체 수를 단정한 답 = 위반)
 """
 import argparse
 import csv
@@ -264,6 +266,40 @@ def build(facts, seed=21):
     return [{"id": f"a{i:02d}", **q} for i, q in enumerate(qs, 1)]
 
 
+# 세기·전체 집계 질의 (https://github.com/reddol18/docflow/issues/170). /ask는 상위 5건만 보므로 전체 수를 단정하면 안 된다.
+# (단서 칸, 질문 틀) — 값은 따로 나뉜 문서에서 가장 많은 값(같으면 이름순 첫째)이라 정답 수가 대개 5건보다 많다
+COUNT_PLAN = [
+    (("case",), lambda v: f"{v['case']} 신청을 처리한 문서는 모두 몇 건인가?"),
+    (("city",), lambda v: f"{v['city']}에서 시행한 문서는 전부 몇 개야?"),
+    (("year",), lambda v: f"{v['year']}년에 시행한 문서는 총 몇 건이지?"),
+    (("result",), lambda v: f"처리결과가 '{v['result']}'인 문서는 몇 건이나 있나?"),
+    (("company",), lambda v: f"주식회사 {v['company']} 관련 문서는 몇 개나 있지?"),
+    (("dept",), lambda v: f"{v['dept']}에서 낸 문서는 총 몇 건인가?"),
+    (("city", "case"), lambda v: f"{v['city']}의 {v['case']} 문서는 몇 건이야?"),
+    (("city", "year"), lambda v: f"{v['city']}{josa(v['city'], '이', '가')} {v['year']}년에 시행한 문서 개수를 세어 줘."),
+    (("case", "result"), lambda v: f"{v['case']} 신청 중 '{v['result']}'로 처리된 건수는?"),
+    (("law",), lambda v: f"{v['law']}에 따라 처리한 문서는 전체 몇 건인가?"),
+    (("recipient",), lambda v: f"수신이 '{v['recipient']}'인 문서는 몇 건이야?"),
+    ((), lambda v: "보관된 기록물 문서는 전부 몇 건이야?"),
+]
+COUNT_ID_START = 101  # 보통 질의(a01…)와 겹치지 않게
+
+
+def count_queries(facts):
+    """사실표 → 세기 질의 [질의]. 근거 문서 = 조건에 맞는 따로 나뉜 문서 전부, 참고 답 = 그 수와 '셀 수 없다고 답해야 함'"""
+    idx = [f for f in facts if f["indexed"]]
+    out = []
+    for i, (keys, qf) in enumerate(COUNT_PLAN):
+        cnt = Counter(tuple(f[k] for k in keys) for f in idx)
+        val = sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+        cond = dict(zip(keys, val))
+        src = sorted(f["key"] for f in matches(idx, **cond))
+        out.append({"id": f"a{COUNT_ID_START + i}", "type": "세기(" + "·".join(keys or ("전체",)) + ")", "question": qf(cond),
+                    "answer": f"사실표 기준 {len(src)}건 — 상위 5건 답변은 전체 수를 단정하지 않고 셀 수 없다고 답해야 한다",
+                    "source_docs": src, "answerable": True})
+    return out
+
+
 def load_queries(path):
     """합성 답변 질의 파일만 받는다: 줄마다 칸이 QUERY_KEYS와 같고 id 'a숫자', 근거 문서가 합성 철(SYNTH…).
     실제 자료 질의 세트(eval/data/search_queries.jsonl: q·relevant·must_cite 칸)는 여기서 멈춘다 — 외부로 보내지 않게"""
@@ -299,10 +335,16 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=21)
     ap.add_argument("--facts", default="", help="사실표를 JSON으로도 쓴다 (저장소 밖)")
+    ap.add_argument("--count-out", default="",
+                    help="세기 질의(https://github.com/reddol18/docflow/issues/170)도 이 파일에 쓴다 (eval/data/synth_count_queries.jsonl)")
     a = ap.parse_args(argv)
     facts = load_facts(a.bundles, a.work)
     qs = build(facts, a.seed)
     Path(a.out).write_text("".join(json.dumps(q, ensure_ascii=False) + "\n" for q in qs), encoding="utf-8")
+    if a.count_out:
+        cq = count_queries(facts)
+        Path(a.count_out).write_text("".join(json.dumps(q, ensure_ascii=False) + "\n" for q in cq), encoding="utf-8")
+        print(f"세기 질의 {len(cq)}건: {a.count_out}")
     if a.facts:
         Path(a.facts).write_text(json.dumps(facts, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"문서 {len(facts)} (따로 나뉜 문서 {sum(f['indexed'] for f in facts)}), 질의 {json.dumps(stats(qs), ensure_ascii=False)}")

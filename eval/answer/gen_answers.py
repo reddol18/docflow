@@ -49,9 +49,10 @@ BODY_CHARS = 600  # app/llm.answer_messages: d['body'][:600]
 
 
 def answer_prompts():
-    """답변 지시문 판 {이름: system 글}. current = 운영 지시문. 새 판은 여기에 더한다 (이름은 결과 파일·행렬 표에 남는다)"""
+    """답변 지시문 판 {이름: system 글}. current = 운영 지시문. 새 판은 여기에 더한다 (이름은 결과 파일·행렬 표에 남는다).
+    before_170 = 세기 질문 규칙(llm.COUNT_RULE, https://github.com/reddol18/docflow/issues/170)을 넣기 전 운영 지시문 — 행렬 기준선"""
     from app import llm  # noqa: PLC0415
-    return {"current": llm.ANSWER_PROMPT}
+    return {"current": llm.ANSWER_PROMPT, "before_170": llm.ANSWER_PROMPT.replace(llm.COUNT_RULE + "\n", "", 1)}
 
 
 def prompt_name_of(answers):

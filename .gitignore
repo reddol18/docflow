@@ -9,6 +9,8 @@ eval/data/*
 !eval/data/synth_search_queries.jsonl
 # 합성 철 답변 평가 질의 — 생성기 정답으로 지은 질문·참고 답·합성 문서 id뿐 (https://github.com/reddol18/docflow/issues/21)
 !eval/data/synth_answer_queries.jsonl
+# 합성 철 세기 질의 — 같은 생성기 사실표로 지은 질문·합성 문서 id뿐 (https://github.com/reddol18/docflow/issues/170)
+!eval/data/synth_count_queries.jsonl
 *.jpg
 *.jpeg
 *.tif
