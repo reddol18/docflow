@@ -47,9 +47,9 @@ def read_json(p):
 
 
 def prompt_name(ans):
-    if ans.get("answer_prompt"):
+    if ans.get("answer_prompt") and not (ans.get("settings") or {}).get("answer_prompt_sha256"):
         return ans["answer_prompt"]
-    from gen_answers import prompt_name_of  # noqa: PLC0415 — 옛 파일(#21)만: 지시문 해시로 판 이름
+    from gen_answers import prompt_name_of  # noqa: PLC0415 — 옛 파일(#21)·해시가 적힌 파일: 이름과 해시를 맞춰 본다
     return prompt_name_of(ans)
 
 
