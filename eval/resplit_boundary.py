@@ -8,7 +8,7 @@
          eval/forms_compare.py에 저장된 promptfoo 결과와 같이 준다. 그대로 시작 쪽인 문서는 저장 문서를 그대로(쪽 목록만 고침),
          새 시작 쪽은 eval/synth/to_work.stored_doc(빈 추출 — 저장 응답이 없어 forms_compare에서 읽기 실패로 센다).
          합성 work만 받는다 (compare_common.reject_real_data). 새 폴더는 없어야 하고 저장소 밖이어야 한다.
-  --org before   #173 전 ORG 정규식(ORG_BEFORE_173)으로 바꿔 끼워 잰다 (전/후 비교, before가 저장 결과를 재현하는지 확인용)
+  --org before   #173 전 기관명 판정(ORG_BEFORE_173, 소속기관 꼴 없음)으로 바꿔 끼워 잰다 (전/후 비교, 저장 결과 재현 확인용)
 
 실행 (doc_platform 폴더 — 앱 시험 환경, OCR 모델 불필요):
   uv run --no-project --with-requirements requirements-test.txt python -I -X utf8 eval/resplit_boundary.py
@@ -38,18 +38,27 @@ from scoring import load_gt  # noqa: E402
 
 from app import layout  # noqa: E402
 
-# #173 전 ORG — 전/후 비교용으로만 둔다
+# #173 전 ORG — 전/후 비교용으로만 둔다 (#173 전 머리부 판정 = 이 정규식에 맞는 줄이 하나라도 있으면)
 ORG_BEFORE_173 = re.compile(r"^\s*김\s*해\s*[시군]\s*$|^\s*(경\s*상\s*남\s*도|[가-힣]{2,6}(시|군|도|청|공사|공단))\s*$")
+NEVER = re.compile(r"(?!)")
+PATCHED = ("ORG", "ORG_BASE", "AGENCY")
 
 
 def use_org(which):
-    """'before'면 layout.ORG를 #173 전 정규식으로 바꿔 끼운다 (이 프로세스 안에서만). 반환: 원래 ORG"""
-    orig = layout.ORG
+    """'before'면 layout의 기관명 판정을 #173 전으로 바꿔 끼운다 (이 프로세스 안에서만: ORG·ORG_BASE = ORG_BEFORE_173,
+    소속기관 꼴 AGENCY = 맞는 줄 없음). 반환: 원래 값 — restore_org로 되돌린다"""
+    orig = {k: getattr(layout, k) for k in PATCHED}
     if which == "before":
-        layout.ORG = ORG_BEFORE_173
+        layout.ORG = layout.ORG_BASE = ORG_BEFORE_173
+        layout.AGENCY = NEVER
     elif which != "current":
         raise ValueError(which)
     return orig
+
+
+def restore_org(orig):
+    for k, v in orig.items():
+        setattr(layout, k, v)
 
 
 def load_ocrs(vdir):
@@ -68,7 +77,10 @@ def split(ocrs):
 
 
 def vol_dirs(work):
-    return [d for d in sorted((Path(work) / "ocr_platform").iterdir()) if d.is_dir()]
+    root = Path(work) / "ocr_platform"
+    if not root.is_dir():
+        raise SystemExit(f"쪽 OCR 폴더가 없다: {root} — 저장된 쪽 OCR이 있는 work를 준다 (합성은 eval/synth/to_work.py)")
+    return [d for d in sorted(root.iterdir()) if d.is_dir()]
 
 
 def boundary(bnd, starts):
@@ -87,9 +99,13 @@ def forms_of(work):
 def score(work):
     """→ 결과 dict (수와 쪽 번호만)"""
     work = Path(work)
-    _, _, bnd, _ = load_gt(work / "gt" / "review.csv")
+    dirs = vol_dirs(work)
+    gt_p = work / "gt" / "review.csv"
+    if not gt_p.exists():
+        raise SystemExit(f"정답 파일이 없다: {gt_p}")
+    _, _, bnd, _ = load_gt(gt_p)
     starts, stored, vols = set(), set(), []
-    for vdir in vol_dirs(work):
+    for vdir in dirs:
         vols.append(vdir.name)
         starts |= {s["doc_id"] for s in split(load_ocrs(vdir))}
         pf = work / "platform" / f"{vdir.name}.json"
@@ -129,6 +145,18 @@ def synth(src, dst):
     pfs = sorted((src / "platform").glob("*.json"))
     if any(pf.stem not in fm for pf in pfs):
         raise SystemExit(f"합성 목록에 없는 철이 platform/에 있다: {src}")
+    if any(d.name not in fm for d in vol_dirs(src)):  # 복사하기 전에 — 쪽 OCR도 합성 철 것만
+        raise SystemExit(f"합성 목록에 없는 철이 ocr_platform/에 있다: {src}")
+    if not (src / "gt" / "review.csv").exists():
+        raise SystemExit(f"정답 파일이 없다: {src / 'gt' / 'review.csv'}")
+    try:
+        return _rewrite(src, dst, fm, pfs, to_work)
+    except BaseException:
+        shutil.rmtree(dst, ignore_errors=True)  # 반쯤 만든 사본을 남기지 않는다 (다음 실행이 '이미 있다'로 막히지 않게)
+        raise
+
+
+def _rewrite(src, dst, fm, pfs, to_work):
     (dst / "platform").mkdir(parents=True)
     shutil.copytree(src / "gt", dst / "gt")
     shutil.copy2(src / "synth_manifest.json", dst / "synth_manifest.json")
@@ -179,7 +207,7 @@ def main(argv=None):
                 print(f"{vol}: 새 시작 {new}, 빠진 시작 {gone}")
             print(f"→ {Path(a.dst).resolve()}")
     finally:
-        layout.ORG = orig
+        restore_org(orig)
     return 0
 
 

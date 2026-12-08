@@ -66,14 +66,22 @@ def test_score_before_and_current(work):
     try:
         r = rb.score(work)
     finally:
-        layout.ORG = orig
+        rb.restore_org(orig)
     assert r["recall"] == (1, 2) and r["precision"] == (1, 1) and r["new_starts"] == []
     assert r["stored_recall"] == (1, 2)
-    r = rb.score(work)  # 지금 ORG
+    r = rb.score(work)  # 지금 판정
     assert r["recall"] == (2, 2) and r["precision"] == (2, 2)
     assert r["new_starts"] == [P3] and r["lost_starts"] == []
     assert r["forms"]["agency1990"] == {"recall": (2, 2), "precision": (2, 2)}
-    assert layout.ORG is not rb.ORG_BEFORE_173
+
+
+def test_main_before_restores_layout(work, capsys):
+    """main --org before 뒤 layout의 기관명 판정이 원래 것으로 돌아온다"""
+    want = {k: getattr(layout, k) for k in rb.PATCHED}
+    assert rb.main(["score", "--work", str(work), "--org", "before"]) == 0
+    assert "1/2" in capsys.readouterr().out
+    assert {k: getattr(layout, k) for k in rb.PATCHED} == want
+    assert layout.AGENCY is not rb.NEVER and layout.ORG is not rb.ORG_BEFORE_173
 
 
 def test_main_prints_counts_not_ocr_text(work, capsys):
@@ -81,6 +89,11 @@ def test_main_prints_counts_not_ocr_text(work, capsys):
     out = capsys.readouterr().out
     assert "2/2" in out and P3 in out
     assert SECRET not in out and "로관리사업소" not in out and "우리 사업소" not in out
+
+
+def test_score_without_ocr_folder(tmp_path):
+    with pytest.raises(SystemExit, match="쪽 OCR 폴더가 없다"):
+        rb.score(tmp_path / "empty")
 
 
 def test_synth_rewrites_platform(work, tmp_path):
@@ -97,10 +110,29 @@ def test_synth_rewrites_platform(work, tmp_path):
 
 
 def test_synth_rejects_real_and_non_synthetic(work, tmp_path):
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="실제 자료"):
         rb.synth(tmp_path / "records_poc" / "work", tmp_path / "x")
+    with pytest.raises(SystemExit, match="저장소 밖"):
+        rb.synth(work, rb.APP_ROOT / "tmp_resplit_dst")
+    assert not (rb.APP_ROOT / "tmp_resplit_dst").exists()
+    (work / "ocr_platform" / "5350109-1995-0001").mkdir()  # 목록에 없는 (실제 자료 꼴) 철의 쪽 OCR
+    with pytest.raises(SystemExit, match="ocr_platform/에 있다"):
+        rb.synth(work, tmp_path / "z")
+    assert not (tmp_path / "z").exists()  # 복사 전에 멈춤
     m = json.loads((work / "synth_manifest.json").read_text(encoding="utf-8"))
     m["vols"][0]["vol"] = "5350109-1995-0001"
     (work / "synth_manifest.json").write_text(json.dumps(m), encoding="utf-8")
     with pytest.raises(SystemExit, match="합성 work가 아니다"):
         rb.synth(work, tmp_path / "y")
+
+
+def test_synth_removes_partial_dst_on_failure(work, tmp_path, monkeypatch):
+    dst = tmp_path / "work_synth" / "broken"
+
+    def boom(*a, **k):
+        raise RuntimeError("중간 실패")
+
+    monkeypatch.setattr(rb, "load_ocrs", boom)
+    with pytest.raises(RuntimeError, match="중간 실패"):
+        rb.synth(work, dst)
+    assert not dst.exists()
