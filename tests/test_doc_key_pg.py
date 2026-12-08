@@ -90,7 +90,7 @@ def test_same_page_name_in_two_volumes(env):
     # 검색: 벡터·낱말 둘 다 두 철의 문서를 따로 낸다
     assert {(r["vol"], r["doc_id"]) for r in store.vector_search([1.0, 0.0])} == {(VA, PAGE), (VB, PAGE)}
     assert {(r["vol"], r["doc_id"]) for r in store.keyword_search(["도로"])} == {(VA, PAGE), (VB, PAGE)}
-    hits = c.get("/search", params={"q": "도로 허가"}, headers=h("v"))
+    hits = c.post("/search", json={"q": "도로 허가"}, headers=h("v"))
     assert hits.status_code == 200
     got = {(x["vol"], x["doc_id"]): x for x in hits.json()}
     assert set(got) == {(VA, PAGE), (VB, PAGE)}
@@ -203,7 +203,7 @@ def test_old_database_migrates_in_place(env, capsys, monkeypatch):
     assert "벡터 없는 문서 1개" in log  # 예전 키로 잃은 VA p-0001 벡터 — 낱말 검색으로만 찾힌다
     c = TestClient(env.main.app)
     assert {v["vol"] for v in c.get("/volumes", headers=h("v")).json()} == {VA, VB}
-    hits = {(x["vol"], x["doc_id"]) for x in c.get("/search", params={"q": "가상 도로 하천"}, headers=h("v")).json()}
+    hits = {(x["vol"], x["doc_id"]) for x in c.post("/search", json={"q": "가상 도로 하천"}, headers=h("v")).json()}
     assert hits == {(VA, "p-0001"), (VA, "p-0002"), (VB, "p-0001")}
     assert [e["new"] for e in c.get(f"/documents/{VA}/p-0002/edits", headers=h("v")).json()] == ["가상 하천 점용 사람 고침"]
 
@@ -265,7 +265,7 @@ def test_earlier_volume_deleted_before_migration(env):
     today = store.dt.datetime.now(store.KST).date()
     assert sum(d.get("docs_indexed") or 0 for d in report.daily(today, today)) == 0
     c = TestClient(env.main.app)
-    hits = {(x["vol"], x["doc_id"]) for x in c.get("/search", params={"q": "도로"}, headers=h("v")).json()}
+    hits = {(x["vol"], x["doc_id"]) for x in c.post("/search", json={"q": "도로"}, headers=h("v")).json()}
     assert hits == {(VB, "p-0001")}
 
 

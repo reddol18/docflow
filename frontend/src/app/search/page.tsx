@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import { api, type FieldDef, type Schema, type SearchHit } from "@/lib/api";
 import { Card } from "@/components/ui";
 
@@ -16,17 +16,14 @@ const send = (body: Parameters<typeof api.signal>[0]) => void api.signal(body).c
 const EXAMPLES = ["공장설립 변경 신고", "한국전력공사 송전철탑", "1999년 행정심판청구서", "폐기물 처리 사업장"];
 
 export default function SearchPage() {
-  return (
-    <Suspense>
-      <Search />
-    </Suspense>
-  );
-}
-
-function Search() {
-  // ?q=… 로 열면 바로 검색 (링크 공유·캡처용)
-  const initial = (useSearchParams().get("q") ?? "").slice(0, Q_MAX);
-  const [q, setQ] = useState(initial);
+  // 화면 주소에도 질의를 싣지 않는다 — 예전 '?q=… 로 열면 바로 검색'은 뺐다: 질의가 브라우저 기록·화면 서버·인그레스 접근 로그에
+  // 남는다 (https://github.com/reddol18/docflow/issues/131, ASVS V8.3.1). 검색은 늘 입력란에서 시작하고 API는 POST 본문으로 받는다
+  const [q, setQ] = useState("");
+  const router = useRouter();
+  // 예전 링크(/search?q=…)로 열렸으면 주소에서 질의를 지운다 — 기록의 이 항목을 /search로 바꿔 뒤로 가기·방문 기록에 남지 않게
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("q")) router.replace("/search");
+  }, [router]);
   const [yf, setYf] = useState("");
   const [yt, setYt] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
@@ -102,11 +99,6 @@ function Search() {
       setBusy(null);
     }
   };
-
-  useEffect(() => {
-    if (!initial) return;
-    api.search(initial, "", "").then(setHits, (e) => setErr(String(e)));
-  }, [initial]);
 
   return (
     <div className="space-y-6">

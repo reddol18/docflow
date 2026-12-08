@@ -146,7 +146,7 @@ def run(tmp, out, steps=None):
     store.vector_search = lambda vec, yf=None, yt=None, limit=20: [{"vol": VOL, "doc_id": k} for k in saved]
     store.keyword_search = lambda words, yf=None, yt=None, limit=20: [{"vol": VOL, "doc_id": k} for k in saved]
     store.get_documents = lambda keys: {k: saved[k[1]] for k in keys if k[1] in saved}
-    r["hits"] = c.get("/search", params={"q": "가상"}).json()
+    r["hits"] = c.post("/search", json={"q": "가상"}).json()
     r["export_check"] = c.get("/export/check", params={"vol": VOL}).json()
     x = c.get("/export.xlsx", params={"vol": VOL})
     r["export_status"] = x.status_code

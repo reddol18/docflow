@@ -28,9 +28,12 @@
   GET   /review/{vol}                  사람 검토 화면 → 아래 POST로 고친 값을 넣으면 흐름이 이어진다
   POST  /review/{vol}                  검토 화면 폼 제출
   POST  /review/{vol}/json             검토 값을 JSON으로 제출 (스크립트·Next 검토 화면)
-  GET   /search                        ?q=&year_from=&year_to=&k= 벡터(Qdrant) + 낱말(Postgres) 결과를 RRF로 합침 (사용자별 호출 제한)
-  GET   /ask                           ?q= 검색 상위 문서로 GPT가 답하고 근거 doc_id를 단다 (사용자별 호출 제한). 워커가 대기열에서
-                                       처리한다 — ASK_WAIT_SECONDS(30) 안에 끝나면 답, 아니면 202 {id}
+  POST  /search                        JSON {q, year_from?, year_to?, k?} 벡터(Qdrant) + 낱말(Postgres) 결과를 RRF로 합침
+                                       (사용자별 호출 제한). 질의는 URL이 아니라 본문으로 (https://github.com/reddol18/docflow/issues/131)
+  POST  /ask                           JSON {q, year_from?, year_to?} 검색 상위 문서로 GPT가 답하고 근거 doc_id를 단다 (사용자별
+                                       호출 제한). 워커가 대기열에서 처리한다 — ASK_WAIT_SECONDS(5) 안에 끝나면 답, 아니면 202 {id}
+  GET   /search                        (옛 경로, 다음 판에서 지움) ?q=&year_from=&year_to=&k= — 쓰면 경고 로그(질의 글 없이)
+  GET   /ask                           (옛 경로, 다음 판에서 지움) ?q= — 쓰면 경고 로그(질의 글 없이)
   GET   /ask/{req_id}                  202로 받은 /ask 요청의 결과 (요청한 사람만)
   POST  /signals                       검색·답변 신호: 👍/👎(+이유)·근거 문서 클릭·바로 다시 검색 (결과 0건은 /search가 남김)
   GET   /feedback/candidates           사전 평가 후보 (고친 검색 칸·👎 질문)와 확인 상태 — 관리자
@@ -1865,9 +1868,52 @@ def refund_quota(key, route, wins):
         errors.log_exception(f"[rate] {route} 되돌리기 실패")
 
 
-@app.get("/search")
-def search(q: Annotated[str, Query(min_length=1, max_length=Q_MAX)], user: Viewer, year_from: int | None = None,
-           year_to: int | None = None, k: Annotated[int, Query(ge=1, le=50)] = 10):
+# ---------- 검색·질문 질의는 요청 본문으로 (https://github.com/reddol18/docflow/issues/131, ASVS V8.3.1) ----------
+# 질의 글(q)이 URL에 실리면 브라우저 기록·앞단 프록시·인그레스 접근 로그에 남는다 → POST JSON 본문으로 받는다.
+# 옛 GET ?q= 경로는 한 판 동안 남기고(경고 로그, 질의 글 없이) 다음 판에서 지운다 — 쿠키 세션이면 GET이어도 CSRF를 본다.
+# POST라 쿠키 세션이면 CSRF 머리(X-Docflow-CSRF)가 필요하고(auth.resolve), 변경 경로처럼 감사 행(search·ask)을 남긴다 —
+# 감사에는 질의 글자 수·결과 개수만 (질의 글은 남기지 않는다).
+class QueryIn(BaseModel):
+    q: str = Field(min_length=1, max_length=Q_MAX)
+    year_from: int | None = None
+    year_to: int | None = None
+
+
+class SearchIn(QueryIn):
+    k: int = Field(10, ge=1, le=50)
+
+
+def _legacy_query_get(route, request, user):
+    """옛 GET ?q= 경로: 경고 줄(사용자 id만 — 질의 글·URL 질의 문자열·이름은 싣지 않는다)과 CSRF 확인.
+    GET은 auth.SAFE_METHODS라 resolve가 CSRF를 보지 않고, Lax 쿠키는 다른 사이트의 최상위 이동에도 실린다 → 다른 사이트가
+    로그인한 사용자의 호출 제한·예산을 쓰고 답 기록에 질문을 심을 수 있다. 그래서 쿠키 세션이면 POST처럼 X-Docflow-CSRF 또는
+    Sec-Fetch-Site same-origin을 요구한다 (호출 제한을 세기 전에). Bearer 토큰·개발 모드는 그대로"""
+    if auth.MODES and auth._token(request)[1]:
+        auth.check_csrf(request)  # 경고 줄보다 먼저 — 다른 사이트가 강제로 보낸 GET은 로그 줄도 남기지 않는다
+    who = getattr(user, "id", None)
+    print(f"[deprecated] GET /{route}?q= 사용 — POST /{route} 본문으로 바꿀 것 (다음 판에서 지움). "
+          f"user {who if who is not None else '-'}", file=sys.stderr, flush=True)
+
+
+@app.post("/search")
+@audit_as("search")
+def search_post(body: SearchIn, user: Viewer):
+    with audited(user, "search", q_len=len(body.q), k=body.k) as info:
+        out = search(body.q, user, body.year_from, body.year_to, body.k)
+        info.update(hits=len(out))
+    return out
+
+
+@app.get("/search", deprecated=True)
+def search_get(request: Request, q: Annotated[str, Query(min_length=1, max_length=Q_MAX)], user: Viewer,
+               year_from: int | None = None, year_to: int | None = None, k: Annotated[int, Query(ge=1, le=50)] = 10):
+    """옛 경로 (https://github.com/reddol18/docflow/issues/131) — 다음 판에서 지운다"""
+    _legacy_query_get("search", request, user)
+    return search(q, user, year_from, year_to, k)
+
+
+def search(q, user, year_from=None, year_to=None, k=10):
+    """검색 본체 — POST /search와 옛 GET /search가 같이 쓴다 (질의 검증은 경로 쪽에서 끝남)"""
     with rate_limited("search", user):
         out = hybrid(q, year_from, year_to, k, user, empty_on_miss=True)
     if not out:  # 결과 0건 질의 신호 (https://github.com/reddol18/docflow/issues/23 조건 4) — 남기지 못해도 검색은 그대로
@@ -1931,9 +1977,25 @@ def _ask_result(req_id, user, wait, refund=False):
         time.sleep(ASK_POLL)
 
 
-@app.get("/ask")
-def ask(q: Annotated[str, Query(min_length=1, max_length=Q_MAX)], user: Viewer, year_from: int | None = None,
-        year_to: int | None = None):
+@app.post("/ask")
+@audit_as("ask")
+def ask_post(body: QueryIn, user: Viewer):
+    with audited(user, "ask", q_len=len(body.q)) as info:
+        out = ask(body.q, user, body.year_from, body.year_to)
+        info.update(queued=isinstance(out, JSONResponse))
+    return out
+
+
+@app.get("/ask", deprecated=True)
+def ask_get(request: Request, q: Annotated[str, Query(min_length=1, max_length=Q_MAX)], user: Viewer,
+            year_from: int | None = None, year_to: int | None = None):
+    """옛 경로 (https://github.com/reddol18/docflow/issues/131) — 다음 판에서 지운다"""
+    _legacy_query_get("ask", request, user)
+    return ask(q, user, year_from, year_to)
+
+
+def ask(q, user, year_from=None, year_to=None):
+    """질문 본체 — POST /ask와 옛 GET /ask가 같이 쓴다"""
     with rate_limited("ask", user) as quota:
         req_id = secrets.token_urlsafe(18)
         runs.ask_new(req_id, user, q, year_from, year_to, quota.key, quota.wins)  # 질문 본문은 DB에, 대기열에는 id만

@@ -4,7 +4,8 @@
   run <vol> [human|auto]
   status <vol>
   save <vol>                   문서 결과를 work/platform/<vol>.json으로 저장 (git 제외 폴더)
-  get <경로>                   예: get "/search?q=공장설립"
+  search <질의> [k]            POST /search 본문으로 (질의는 URL에 싣지 않는다, https://github.com/reddol18/docflow/issues/131)
+  get <경로>                   예: get /schema
 """
 import json
 import sys
@@ -67,6 +68,10 @@ def main():
         docs = call("GET", f"/volumes/{args[0]}/documents")
         out.write_text(json.dumps(docs, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"{len(docs)} docs -> {out}")
+    elif cmd == "search":
+        body = {"q": args[0], "k": int(args[1]) if len(args) > 1 else 10}
+        hits = call("POST", "/search", json.dumps(body, ensure_ascii=False).encode("utf-8"), {"Content-Type": "application/json"})
+        print(json.dumps(hits, ensure_ascii=False, indent=1))
     elif cmd == "get":
         p = urllib.parse.quote(args[0], safe="/?=&")
         print(json.dumps(call("GET", p), ensure_ascii=False, indent=1))

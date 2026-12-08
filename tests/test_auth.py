@@ -217,7 +217,9 @@ ADMIN_ROUTES = {("POST", "/volumes/{vol}/pages"), ("POST", "/volumes/{vol}/run")
 # 보기 권한도 쓰는 경로 — 업무 데이터(문서·검토)는 바꾸지 않고, 검색·답변 화면 신호만 남긴다
 # (https://github.com/reddol18/docflow/issues/23 조건 4).
 # 검색하는 사람이 대부분 보기 권한이라 막으면 👍/👎·클릭이 남지 않는다. 그 대신 자기 답에만, 호출 제한·길이 제한·감사
-VIEWER_WRITES = {("POST", "/signals")}
+VIEWER_WRITES = {("POST", "/signals"),
+                 # 검색·질문은 질의를 URL이 아닌 본문으로 받으려고 POST다 — 데이터를 바꾸지 않는다 (#131)
+                 ("POST", "/search"), ("POST", "/ask")}
 
 
 def _roles(dependant):

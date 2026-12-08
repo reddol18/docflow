@@ -149,7 +149,7 @@ try {
             npx next typegen | Out-Null; if ($LASTEXITCODE) { return }
             npx tsc --noEmit; if ($LASTEXITCODE) { return }
             npx eslint src; if ($LASTEXITCODE) { return }
-            node --test tls-proxy.test.mjs src/lib/sso.test.mjs  # web 파드 TLS 종단 (https://github.com/reddol18/docflow/issues/48), 로그인 SSO 버튼 판단 (https://github.com/reddol18/docflow/issues/39)
+            node --test tls-proxy.test.mjs src/lib/sso.test.mjs src/lib/readonly.test.mjs  # 읽기 전용 공개에서 막는 요청 (https://github.com/reddol18/docflow/issues/131), web 파드 TLS 종단 (https://github.com/reddol18/docflow/issues/48), 로그인 SSO 버튼 판단 (https://github.com/reddol18/docflow/issues/39)
         } finally { Pop-Location }
     }
 
