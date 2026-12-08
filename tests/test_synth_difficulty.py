@@ -233,3 +233,14 @@ def test_difficulty_counts_counts_only(tmp_path, capsys):
         for k in ("docno", "recipient", "title"):
             assert r[k] not in text
     assert "2704" not in text and "가온" not in text
+
+
+def test_difficulty_counts_gt_wildcard():
+    """정답의 '?'는 채점(scoring.match)처럼 아무 글자 하나 — 글자 그대로 비교하면 분모에만 들어간다"""
+    import difficulty_counts as dc
+
+    assert dc.found("27?4", "도시13010-2704끝")
+    assert dc.found("가온건?", "대표가온건설")
+    assert not dc.found("27?4", "도시13010-2740")
+    assert not dc.found("27?5", "2704")
+    assert dc.found("a.b", "a.b") and not dc.found("a.b", "axb")  # '?' 없으면 글자 그대로

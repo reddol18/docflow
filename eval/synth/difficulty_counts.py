@@ -61,6 +61,13 @@ def recipient_line_len(items):
                                           if it.get("line") == ln and not _RECV_LABEL.match(it["text"].strip()))))
 
 
+def found(gt, text):
+    """gt가 text 안에 있는지. 채점(scoring.match)처럼 정답의 '?'는 아무 글자 하나"""
+    if "?" not in gt:
+        return gt in text
+    return re.search("".join("." if c == "?" else re.escape(c) for c in gt), text) is not None
+
+
 def counts(work):
     hit = dict.fromkeys(KEYS, 0)
     den = dict.fromkeys(KEYS, 0)
@@ -80,17 +87,17 @@ def counts(work):
         if serial:
             den["serial_in_ocr"] += 1
             den["serial_in_head"] += 1
-            hit["serial_in_ocr"] += serial in full
-            hit["serial_in_head"] += serial in head
+            hit["serial_in_ocr"] += found(serial, full)
+            hit["serial_in_head"] += found(serial, head)
         rec = norm(r.get("recipient"))
         if rec:
             den["recipient_in_ocr"] += 1
-            hit["recipient_in_ocr"] += rec in full
+            hit["recipient_in_ocr"] += found(rec, full)
             rlen.append(len(re.sub(r"\s+", "", r["recipient"])))
         title = norm(r.get("title"))
         if title:
             den["title_in_ocr"] += 1
-            hit["title_in_ocr"] += title in full
+            hit["title_in_ocr"] += found(title, full)
         ll = recipient_line_len(items)
         if ll is not None:
             line_lens.append(ll)
