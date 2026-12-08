@@ -180,7 +180,7 @@ def test_real_title_forms_many_and_invented():
 
 
 def _pattern(tmpl):
-    out, last = "", 0
+    out = ""
     for lit, f, _, _ in string.Formatter().parse(tmpl):
         out += re.escape(lit)
         if f:
