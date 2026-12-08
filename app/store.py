@@ -1333,18 +1333,35 @@ PURGE_TABLES = ("documents", "edits", "events", "inspection", "inspection_plan",
                 "ops_signal", "eval_feedback")
 
 
+def purge_files(vol):
+    """철의 파일을 지운다 — 쪽 이미지를 먼저 (그 뒤에 시작한 /head는 원본이 없어 미리보기를 저장하지 않는다). 지운 파일 수.
+    head(/head 미리보기, https://github.com/reddol18/docflow/issues/15)는 원본을 이미 읽은 /head가 지우는 사이에 파일을 놓을 수
+    있다 → rmtree가 '폴더가 비지 않음'으로 실패하면 몇 번 다시 지운다 (놓은 쪽도 쓴 뒤 원본이 없으면 스스로 지운다, main._save_head)"""
+    files = 0
+    for kind in ("pages", "ocr", "crops", "head"):
+        d = under(kind, vol)
+        if not d.exists():
+            continue
+        files += sum(1 for p in d.rglob("*") if p.is_file())
+        for attempt in range(5):
+            try:
+                shutil.rmtree(d)
+                break
+            except OSError:
+                if not d.exists():
+                    break
+                if kind != "head" or attempt == 4:
+                    raise
+                time.sleep(0.05)
+    return files
+
+
 def purge_volume(vol, delete_thread):
     """철 하나의 사업 데이터를 지운다: Qdrant 벡터 → 파일 → LangGraph 체크포인트 → Postgres 행(한 트랜잭션).
     바깥 저장소를 먼저 지운다 — 중간에 실패해도 출력 기록(exports)과 문서 행이 남아 다시 부르면 이어서 지운다.
     체크포인트는 저장기의 delete_thread로 (내부 표 목록을 이 코드가 따라가지 않게). 지운 개수를 돌려준다"""
     out = {"vectors": delete_vectors(vol)}
-    files = 0
-    for kind in ("pages", "ocr", "crops", "head"):  # head: /head 미리보기 (https://github.com/reddol18/docflow/issues/15)
-        d = under(kind, vol)
-        if d.exists():
-            files += sum(1 for p in d.rglob("*") if p.is_file())
-            shutil.rmtree(d)
-    out["files"] = files
+    out["files"] = purge_files(vol)
     delete_thread(vol)
     with pool.connection() as c, c.transaction():
         for t in PURGE_TABLES:

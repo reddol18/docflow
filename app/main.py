@@ -71,6 +71,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -523,6 +524,8 @@ def _place(vol, new, changed):
             store.ocr_path(vol, page).unlink(missing_ok=True)
             for cell in CROP_KINDS:
                 store.crop_path(vol, page, cell).unlink(missing_ok=True)
+            # 옛 이미지로 만든 /head 미리보기도 (이름이 원본 mtime·크기라 쓰이지는 않지만 남지 않게, https://github.com/reddol18/docflow/issues/15)
+            shutil.rmtree(store.head_dir(vol, page), ignore_errors=True)
             os.replace(tmp, dest)
     except BaseException as e:
         for p in placed:
@@ -653,7 +656,7 @@ def etag_json(request: Request, data):
     본문 바이트는 FastAPI 기본 직렬화(jsonable_encoder → JSONResponse)와 같다"""
     res = JSONResponse(jsonable_encoder(data))
     tag = '"' + hashlib.sha256(res.body).hexdigest()[:32] + '"'
-    sent = {t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")}
+    sent = {t.strip().removeprefix("W/") for h in request.headers.getlist("if-none-match") for t in h.split(",")}
     if tag in sent or "*" in sent:
         return Response(status_code=304, headers={"ETag": tag})
     res.headers["ETag"] = tag
@@ -1365,23 +1368,50 @@ def head(vol: str, page: str, _: Viewer):
     img = cv2.resize(img, (900, int(img.shape[0] * 900 / w)))
     data = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
     if st is not None:
-        _save_head(d, cached, data)
+        _save_head(vol, src, st, d, cached, data)
     return Response(data, media_type="image/jpeg")
 
 
-def _save_head(d, path, data):
+def _same_source(vol, src, st):
+    """저장해도 되나: 철을 지우거나 쪽을 올리는 중이 아니고(running 표시), 원본이 읽기 전과 같은 파일(mtime_ns·크기)로 아직 있다"""
+    if running.get(vol) in ("purging", "uploading"):
+        return False
+    try:
+        now = src.stat()
+    except OSError:
+        return False
+    return (now.st_mtime_ns, now.st_size) == (st.st_mtime_ns, st.st_size)
+
+
+def _save_head(vol, src, st, d, path, data):
     """미리보기를 임시 파일에 쓰고 이름 바꾸기로 놓는다(동시 요청이 반쯤 쓴 파일을 읽지 않게). 같은 쪽의 옛 미리보기는 지운다.
-    저장 실패(디스크 가득 등)는 응답을 막지 않는다 — 다음 요청이 다시 만든다"""
+    철 지우기·다시 올리기와 겹치면 저장하지 않는다 — 쓰기 전에 보고, 쓴 뒤에 다시 본다: 원본을 읽은 뒤 철이 지워졌거나 쪽이
+    바뀌었으면 방금 놓은 저장본을 지운다(지운 철의 머리부 JPEG가 남지 않게, https://github.com/reddol18/docflow/issues/15 리뷰).
+    저장 실패(디스크 가득 등)는 응답을 막지 않는다 — 임시 파일은 지우고, 다음 요청이 다시 만든다"""
+    if not _same_source(vol, src, st):
+        return
+    tmp = d / f".{secrets.token_hex(8)}.tmp"
     try:
         d.mkdir(parents=True, exist_ok=True)
-        tmp = d / f".{secrets.token_hex(8)}.tmp"
         tmp.write_bytes(data)
         os.replace(tmp, path)
+        if not _same_source(vol, src, st):
+            path.unlink(missing_ok=True)
+            for p in (d, d.parent):  # 비었으면 폴더도 (지운 철에 빈 폴더만 남지 않게)
+                try:
+                    p.rmdir()
+                except OSError:
+                    break
+            return
         for old in d.iterdir():
             if old != path and old.suffix == ".jpg":
                 old.unlink(missing_ok=True)
     except OSError:
         errors.log_exception("[head] 미리보기 저장 실패")
+        try:
+            tmp.unlink(missing_ok=True)  # replace 실패(Windows 잠금)·디스크 가득에 .tmp가 쌓이지 않게
+        except OSError:
+            pass
 
 
 LABEL = schema_fields.labels(schema_fields.SCHEMA)

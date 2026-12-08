@@ -8,8 +8,10 @@
 사용:
   uv run --no-project --with-requirements requirements-test.txt python -I -X utf8 scripts/measure_server_cache.py \
       <doc_platform 경로> [N] [M] [K]
-2026-12-08 이 PC (N=10, M=10, K=200, EMBED_LATENCY 0.3): /head 재호출 중앙값 132.0 → 11.4ms, 원본 읽기 20 → 10회,
-  같은 검색 10회 임베딩 10 → 1회·재호출 314.8 → 6.3ms, 문서 목록 200 본문 32381 바이트 vs 304 0 바이트
+'전'은 같은 스크립트를 바꾸기 전 코드(origin/main 워크트리 경로를 첫 인자로)에 돌린 값, '후'는 이 브랜치 — 각 실행의 'after' 줄.
+2026-12-08 이 PC (N=10, M=10, K=200, EMBED_LATENCY 0.3, 전 = 2c19565):
+  /head 원본 읽기 20 → 10회, 재호출 중앙값 139.2 → 12.9ms. 같은 검색 10회 임베딩 10 → 1회, 재호출 307.6 → 6.7ms.
+  폴링 본문(화면은 그대로): /volumes 2353 B × 20회/분, /volumes/{vol} 335 B × 30회/분 — ETag를 들고 물으면 304·0 B
 """
 import os
 import shutil
@@ -91,8 +93,8 @@ def bench_search():
     store.audit = lambda *a, **k: None
     out = {}
     for mode, size in (("before", 0), ("after", 256)):
-        llm.QUERY_EMBED_CACHE_SIZE = size
-        llm.clear_query_cache()
+        llm.QUERY_EMBED_CACHE_SIZE = size  # 바꾸기 전 코드(origin/main)에는 캐시가 없다 — 두 줄 모두 아무 일도 하지 않는다
+        getattr(llm, "clear_query_cache", lambda: None)()
         calls[0] = 0
         times = []
         for _ in range(M):
@@ -103,14 +105,36 @@ def bench_search():
     return out
 
 
+VOLS = 7  # 철 수 (실측 철 수와 같게, 값은 지어낸 것)
+# 화면 폴링 주기 (frontend/src/lib/usePoll.ts 호출: app/page.tsx 대시보드 api.volumes 3000ms, volumes/[vol]/page.tsx api.volume 2000ms)
+POLL = {"/volumes": 3.0, "/volumes/bench0": 2.0, "/volumes/bench0/documents": None}
+
+
 def bench_poll():
     docs = [{"doc_id": f"bench-{i:04d}", "pages": [f"p{i:04d}"], "flags": {},
              "fields": {"docno": f"가상 {i}", "date": "1997. 5. 15.", "recipient": "가상 수신", "title": f"가상 제목 {i}"}}
             for i in range(K)]
-    main.G = SimpleNamespace(get_state=lambda cfg: SimpleNamespace(values={"docs": docs}))
-    r = c.get("/volumes/bench/documents", headers=H)
-    r2 = c.get("/volumes/bench/documents", headers={**H, "if-none-match": r.headers["etag"]})
-    return {"200": len(r.content), "304": len(r2.content), "status": r2.status_code}
+    shutil.rmtree(data / "pages", ignore_errors=True)  # /head 재기에 쓴 철은 빼고 VOLS개만
+    for v in range(VOLS):
+        (data / "pages" / f"bench{v}").mkdir(parents=True, exist_ok=True)
+    main.G = SimpleNamespace(get_state=lambda cfg: SimpleNamespace(
+        values={"docs": docs, "pages": [d["pages"][0] for d in docs], "indexed": len(docs)}, next=(), interrupts=()))
+    main.runs.active_all = lambda: {}
+    main.runs.active = lambda vol: None
+    store.spent_today = lambda: 0.1234
+    store.budget_today = lambda limits: {"index": {"used": 0.1, "held": 0, "limit": 3.0},
+                                         "query": {"used": 0.02, "held": 0, "limit": 0.6}}
+    store.usage_summary = lambda vol: {"usd": 0.05, "calls": 12}
+    store.run_stop = lambda vol: None
+    out = {}
+    for path, every in POLL.items():
+        r = c.get(path, headers=H)
+        assert r.status_code == 200, (path, r.status_code)
+        tag = r.headers.get("etag")  # 바꾸기 전 코드에는 없다
+        r2 = c.get(path, headers={**H, "if-none-match": tag}) if tag else None
+        out[path] = {"200": len(r.content), "etag": bool(tag), "cond": (r2.status_code, len(r2.content)) if r2 else None,
+                     "per_min": None if every is None else int(60 / every)}
+    return out
 
 
 try:
@@ -124,4 +148,7 @@ for k, v in head.items():
 print(f"/search M={M} same query, fake embed latency {EMBED_LATENCY}s")
 for k, v in search.items():
     print(f"  {k:6} requests={v['requests']} embed_calls={v['embed_calls']} first_ms={v['first']:.1f} repeat_ms={v['repeat']:.1f}")
-print(f"/volumes/{{vol}}/documents K={K}: 200 body={poll['200']} bytes, If-None-Match -> {poll['status']} body={poll['304']} bytes")
+print(f"poll (K={K} docs, {VOLS} volumes) — browser sends no If-None-Match (fetch cache:no-store), so per-minute body = 200 body x polls")
+for path, v in poll.items():
+    pm = "" if v["per_min"] is None else f" polls/min={v['per_min']} body/min={v['200'] * v['per_min']}"
+    print(f"  {path}: 200 body={v['200']} etag={v['etag']} if-none-match->{v['cond']}{pm}")
