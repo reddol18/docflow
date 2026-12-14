@@ -172,11 +172,24 @@ reason = "filelock 4.2.x 로컬 잠금 경합(4.3.0에서 고침): 같은 파일
 id = "GHSA-c6wh-w8c3-cv3g"
 ignoreUntil = 2026-12-20
 reason = "glob 13.0.7 root/cwd에 중괄호가 있으면 절대 ignore 패턴 무시: eval/promptfoo 하네스(개발 PC 전용)가 우리 설정 경로만 찾음. https://github.com/reddol18/docflow/issues/207 · https://github.com/reddol18/docflow/issues/191"
+# 2026-12-15: mongoose 9.12.0 → 9.13.5·mongodb 7.8.0 → 7.9.1을 eval/promptfoo/package.json overrides로 올려 위 12-08 잠정 수용 2건
+#   (GHSA-25v4-hrwm-qj9f·GHSA-xfcm-rmv3-crmq)과 새 권고 2건(GHSA-5554-xpxf-j3jr·GHSA-c5cf-gf4q-92vj)을 함께 없앴다. https://github.com/reddol18/docflow/issues/207
+#   mongoose 9.13.x는 mongodb ~7.9를 요구해 semver 계약 안이다 (natural 8.2.6 → mongoose ^9.2.1, 선택 의존성).
+# 2026-12-15 새 권고 — orjson 3.13.0 4건(requirements.lock·eval/answer/requirements.lock). 고친 판이 아직 없다.
+# 2026-12-15 사용자 결정: 잠정 수용(만료 짧게 2027-01-15), 고친 판이 나오면 lock을 올리고 항목을 지운다. https://github.com/reddol18/docflow/issues/207
 [[IgnoredVulns]]
-id = "GHSA-25v4-hrwm-qj9f"
-ignoreUntil = 2026-12-20
-reason = "mongoose 9.12.0 sanitizeFilter 우회: promptfoo 하네스(개발 PC 전용)의 간접 의존성, MongoDB를 쓰지 않고 이미지에 없음. 올리기 https://github.com/reddol18/docflow/issues/207"
+id = "PYSEC-2026-4403"
+ignoreUntil = 2027-01-15
+reason = "orjson 3.13.0 loads() 해시 충돌로 한 JSON 객체 키가 다른 키로 바뀜(GHSA-8w9h-qcf8-jg86): 운영 이미지의 앱 코드는 orjson을 부르지 않는다 — 끌고 오는 것은 langsmith(langchain-core 경유, LANGSMITH_TRACING이 없으면 직렬화·송신 안 함, 매니페스트에 없음)·langgraph-sdk(RemoteGraph 전용, 앱은 안 씀)·langgraph-checkpoint-postgres의 store 모듈(앱은 PostgresSaver만 씀). eval/answer는 개발 PC 전용. 고친 판 나오면 올림 https://github.com/reddol18/docflow/issues/207"
 [[IgnoredVulns]]
-id = "GHSA-xfcm-rmv3-crmq"
-ignoreUntil = 2026-12-20
-reason = "mongoose 9.12.0 sanitizeProjection 우회(CVSS 7.5): 위와 같음 — MongoDB 연결 없음, 개발 PC 전용. 올리기 https://github.com/reddol18/docflow/issues/207"
+id = "PYSEC-2026-4404"
+ignoreUntil = 2027-01-15
+reason = "orjson 3.13.0 dumps() 문자열 뒤 숫자를 쓸 때 힙 버퍼 넘침 — 목록 내용을 공격자가 정하면 충돌·이전 요청 데이터 노출(GHSA-gxwc-9pfr-x84p): 운영 이미지의 앱 코드는 orjson을 부르지 않는다 — 끌고 오는 것은 langsmith(langchain-core 경유, LANGSMITH_TRACING이 없으면 직렬화·송신 안 함, 매니페스트에 없음)·langgraph-sdk(RemoteGraph 전용, 앱은 안 씀)·langgraph-checkpoint-postgres의 store 모듈(앱은 PostgresSaver만 씀). eval/answer는 개발 PC 전용. 고친 판 나오면 올림 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+ignoreUntil = 2027-01-15
+reason = "orjson 3.13.0 loads()에 해제된 memoryview를 넘기면 해제된 메모리를 읽음(use-after-free, GHSA-xx49-6mph-j9xm): 운영 이미지의 앱 코드는 orjson을 부르지 않는다 — 끌고 오는 것은 langsmith(langchain-core 경유, LANGSMITH_TRACING이 없으면 직렬화·송신 안 함, 매니페스트에 없음)·langgraph-sdk(RemoteGraph 전용, 앱은 안 씀)·langgraph-checkpoint-postgres의 store 모듈(앱은 PostgresSaver만 씀). eval/answer는 개발 PC 전용. 고친 판 나오면 올림 https://github.com/reddol18/docflow/issues/207"
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+ignoreUntil = 2027-01-15
+reason = "orjson 3.13.0 dumps() 중첩 배열을 닫을 때 힙 버퍼 넘침(GHSA-x24x-6cph-g679): 운영 이미지의 앱 코드는 orjson을 부르지 않는다 — 끌고 오는 것은 langsmith(langchain-core 경유, LANGSMITH_TRACING이 없으면 직렬화·송신 안 함, 매니페스트에 없음)·langgraph-sdk(RemoteGraph 전용, 앱은 안 씀)·langgraph-checkpoint-postgres의 store 모듈(앱은 PostgresSaver만 씀). eval/answer는 개발 PC 전용. 고친 판 나오면 올림 https://github.com/reddol18/docflow/issues/207"

@@ -119,7 +119,7 @@ $K get ns docs >/dev/null 2>&1 || $K create namespace docs >/dev/null
 CA=/root/docflow-ca; umask 077; mkdir -p "$CA"
 names=(web:docflow.localhost postgres:postgres.docs.svc.cluster.local qdrant:qdrant.docs.svc.cluster.local redis:redis.docs.svc.cluster.local)
 if [ ! -f "$CA/ca.crt" ]; then
-  # scripts/ca.py와 같은 모양: CA EC P-384·5년·이름 제약(위 이름만, IP 막음)·EKU serverAuth, 서버 EC P-256·397일
+  # scripts/ca.py와 같은 모양: CA EC P-384·5년·이름 제약(위 이름만, IP 막음)·EKU serverAuth, 서버 EC P-384·397일
   perm=$(for n in "${names[@]}"; do printf 'permitted;DNS:%s,' "${n#*:}"; done)
   cat > "$CA/ca.cnf" <<EOF
 [req]
@@ -141,7 +141,7 @@ fi
 for n in "${names[@]}"; do
   s=${n%%:*}; dns=${n#*:}
   printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\nauthorityKeyIdentifier=keyid\n' "$dns" > "$CA/$s.ext"
-  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$CA/$s.key" 2>/dev/null
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$CA/$s.key" 2>/dev/null
   openssl req -new -key "$CA/$s.key" -subj "/CN=$dns" -out "$CA/$s.csr"
   openssl x509 -req -in "$CA/$s.csr" -CA "$CA/ca.crt" -CAkey "$CA/ca.key" -CAcreateserial -days 397 -sha256 -extfile "$CA/$s.ext" -out "$CA/$s.crt" 2>/dev/null
   openssl verify -CAfile "$CA/ca.crt" "$CA/$s.crt" >/dev/null
