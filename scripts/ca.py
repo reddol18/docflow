@@ -3,7 +3,7 @@
 표준 입력 첫 줄: CA 키 암호 (ca.ps1이 DPAPI로 보관한 값을 넘긴다). 키·인증서 내용은 출력하지 않는다 — 경로·지문·만료만.
 
   ca.py init  <폴더>    CA 키(EC P-384, 암호화 PKCS8)·CA 인증서(5년). 이미 있으면 멈춘다 (덮어쓰지 않음)
-  ca.py issue <폴더>    서비스마다 서버 키(EC P-256)·인증서(397일)를 <폴더>/issued/<이름>/tls.{crt,key}에 (있으면 새로 바꿈)
+  ca.py issue <폴더>    서비스마다 서버 키(EC P-384)·인증서(397일)를 <폴더>/issued/<이름>/tls.{crt,key}에 (있으면 새로 바꿈)
   ca.py show  <폴더>    CA·발급한 인증서의 지문·만료
 
 CA 인증서에는 이름 제약(Name Constraints, critical)을 건다: 아래 SERVICES의 이름만 발급할 수 있고 IP·메일·URI는 막는다.
@@ -135,7 +135,7 @@ def issue(d, passphrase):
     ca_key, ca_cert = load_ca(d, passphrase)
     now = _now()
     for name, names in SERVICES.items():
-        leaf_key = ec.generate_private_key(ec.SECP256R1())
+        leaf_key = ec.generate_private_key(ec.SECP384R1())
         cert = leaf_cert_for(names, leaf_key, ca_key, ca_cert, now)
         out = d / "issued" / name
         _write(out / "tls.key", leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,

@@ -50,6 +50,7 @@ def test_issued_certs_verify(made):
         assert (leaf.not_valid_after_utc - leaf.not_valid_before_utc).days <= 398
         key = serialization.load_pem_private_key((made / "issued" / svc / "tls.key").read_bytes(), None)
         assert key.public_key() == leaf.public_key()
+        assert key.curve.name == "secp384r1"  # 서버 키 P-384 (semgrep 규칙, https://github.com/reddol18/docflow/issues/207)
     assert b"ENCRYPTED PRIVATE KEY" in (made / "ca.key").read_bytes()  # CA 키는 암호화
     with pytest.raises(verification.VerificationError):
         verifier(root, x509.DNSName("docflow.localhost")).verify(load(made / "issued" / "postgres" / "tls.crt"), [])  # 서비스마다 다른 이름
