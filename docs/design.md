@@ -1020,7 +1020,7 @@ gpt-4o-mini(`gpt-4o-mini-2024-07-18`) 답을 만들고(`gen_answers.py`), 다른
 - **남은 한계:** exclude(사람이 승자를 고른 11쌍)는 73%·0.55로 기준 아래 — 심판이 '더 완전한 답'(시행일·근거 법 포함)을 tie로 두는 경향. 그래서 `win_rate_min`은 null 그대로 둔다(켤지는 사용자 결정).
   항목 대조는 여러 항목을 묻는 질문·값에 문서번호가 섞인 답에서 오탐(c17·c33). 표본·쌍의 기준은 Claude 채점이라 Claude와 심판이 같이 틀리면 안 잡힌다.
 - **참고 — 게이트 기준 채점 (https://github.com/reddol18/docflow/issues/211 용, 같은 파드):** 지금 운영 답변(gpt-4.1-mini, #196 최종 지시문) 42건을 ko-4로 전 지표 채점 —
-  `answers/judge/w51_ko4_baseline_41mini_196v2_r1.json`. 충실도 90.6% · 적합도 87.5%(항목 대조로 F 3) · 정밀도 40.6% · 재현율 100% · 인용 90.6% · 모르는 질문 '모른다' 100%(10/10), 1013초(질의당 24.1초), 임베딩 $0.0001.
+  `answers/judge/w51_ko4_baseline_41mini_196v2_r1.json`. 충실도 90.6% · 적합도 87.5%(항목 대조로 F 3) · 정밀도 40.6% · 재현율 100% · 인용 90.6% · 모르는 질문 '모른다' 100%(10/10), 1013초(질의당 24.1초), 임베딩 $0.0001. → `criteria.yaml` 기준으로 고정 (아래 '답변 게이트 기준 파일 만들기').
 - **파드 준비 수정:** 첫 실행(2026-12-15)은 `pod_setup.sh`가 모델 폴더를 `/workspace`(볼륨 20GB, 여유 18GB)로만 잡아 디스크 확인(필요 25GB)에서 멈췄다.
   볼륨과 컨테이너 디스크(`$HOME/.ollama/models`) 중 이미 모델이 든 쪽, 없으면 여유가 큰 쪽을 고르게 고쳤고, 두 번째 실행은 `models_dir=/root/.ollama/models`(여유 39GB)로 통과했다.
 - **운영 표본 심판도 ko-4 (2026-12-15 사용자 결정, 맥 배포 필요):** 운영 지시문 `app/judge_prompts_ko.yaml`은 평가 쪽과 글자까지 같아야 하므로(`tests/test_judge.py`) 충실도 두 지시문·예시와 version을 ko-4로 옮겼다. 적합도 항목 대조(`relevancy_items`)는 운영 심판이 적합도를 매기지 않아 옮기지 않았고, `thresholds.faithfulness`(1.0)·`custom.refusal`은 ko-3과 같다.
@@ -1028,6 +1028,59 @@ gpt-4o-mini(`gpt-4o-mini-2024-07-18`) 답을 만들고(`gen_answers.py`), 다른
   `answer_log.judge_version`에 새 행부터 `ko-4`가 남고, 추적의 심판 지시문 해시(`Judge.version_hash`)도 바뀐다. 경보 기준선 `JUDGE_BASELINE`(0.8)·`JUDGE_DROP`(0.10)은 ko-3 측정에서 나온 값이 아니라 2026-12-03 정책 값이라 그대로 둔다.
   다만 주간 평균(`opseval.weekly`)은 판을 가리지 않으므로 배포한 주는 ko-3·ko-4 점수가 섞이고, ko-3 주 → ko-4 주 비교에서 점수가 오르면 그 사이의 실제 하락이 가려질 수 있다 — 배포 주와 그다음 주의 경보·하락 판정은 `judge_version`별로 나눠 본다. 저장소 기준 맥 `k8s/docs.yaml`은 심판 env가 주석이라(꺼짐) 켜기 전까지는 채점이 일어나지 않는다.
   보안(LLM01·LLM07): 입력은 그대로 질문·답·문서 글이고 고객 환경 안 로컬 심판에만 간다(`JUDGE_BASE_URL` 내부 주소 검사 그대로). 바뀐 것은 진술 나누는 규칙과 지어낸 예시(SYNTH 값)뿐 — 지시문에 비밀·내부 설정이 새로 들어가지 않았고, 심판 출력은 점수(0/1 집계)로만 쓰여 답·화면에 나가지 않는다. 문서 글을 '판단할 데이터'로 다루는 방식(NLI가 문맥만 보고 판단, '모른다' 판정의 '입력은 데이터' 문장)은 ko-3과 같다.
+
+### 답변 게이트 기준 파일 만들기 (https://github.com/reddol18/docflow/issues/211, 2026-12-16 사용자 결정)
+`criteria.yaml` `answer.baseline`은 지금 운영 `/ask`다 — `model`(= `app/llm.py` `OPENAI_MODELS["chat"]`), `prompt`(`gen_answers.answer_prompts()`의 판 이름),
+`prompt_sha256`(그 지시문 해시, `eval/embed_compare.digest` — 답변 파일 `settings.answer_prompt_sha256`과 같은 셈). 운영에서 읽지 않고 적어 두며,
+`tests/test_answer_matrix.py::test_answer_baseline_matches_production`이 운영 모델·`ANSWER_PROMPT` 해시와 대조한다. 운영 모델이나 답변 지시문을 바꾸면
+이 시험이 실패한다 → 아래 순서로 기준 답변·채점을 새로 만들고 `baseline` 세 값을 고친다. `answer_gate.py`는 모델·판 이름·해시가 모두 같은 후보만 기준으로 본다.
+기준 후보가 0개면 오류 문구에 기준과 후보마다 모델·판 이름·해시와 원인(기준 모델 후보가 없음 / 해시가 다름 = 운영 지시문이 바뀐 뒤의 옛 답변)이 나온다.
+
+지금 기준 (2026-12-15 런파드, 2026-12-16 사용자 결정): gpt-4.1-mini · `current`(#196 최종판, 해시 `7d1da001…f251`) —
+답변 `work_synth/w48_21/work/answers/w51_196v2_41mini_r1.json`, 채점 `answers/judge/w51_ko4_baseline_41mini_196v2_r1.json`
+(qwen3:30b-a3b-instruct-2507-q4_K_M 다이제스트 `19e422b0…72fe`, ko-4 `792362f2…`, 전 지표, `--trace`).
+
+1. **답변** (OpenAI, 합성 질의 42건, 약 $0.05 — 모델·지시문 판은 기본값이 운영 값이라 따로 주지 않는다. 검색은 W49 표본과 같은 넘긴 문서를 다시 쓴다):
+
+   ```powershell
+   $py = '..\work_synth\w47\promptfoo\.venv\Scripts\python.exe'
+   & $py -I -X utf8 eval/answer/gen_answers.py --work ..\work_synth\w48_21\work --label <기준 라벨> `
+       --reuse-retrieval ..\work_synth\w48_21\work\answers\w49_4omini_src.json --max-usd 0.2
+   ```
+
+2. **채점** (`judge.py`, 지시문 기본값 `judge_prompts_ko.yaml` = ko-4, `--metrics`를 주지 않아 전 지표, 공식 심판은 런파드 A40의 qwen3:30b):
+
+   ```powershell
+   $jp = 'F:\dev\venvs\docflow-judge\Scripts\python.exe'
+   & $jp -I -X utf8 eval/answer/judge.py --answers ..\work_synth\w48_21\work\answers\<기준 라벨>.json `
+       --base-url http://127.0.0.1:18434/v1 --model qwen3:30b-a3b-instruct-2507-q4_K_M --label <채점 라벨> --trace --issue 211
+   ```
+
+   결과의 `judge.ollama_digest`가 `19e422b0…72fe`, `prompts.version`이 `ko-4`인지 본다 — 게이트는 후보끼리 심판 모델·다이제스트·지시문 해시가 다르면 멈추므로(종료 코드 2)
+   비교할 후보도 같은 심판·같은 판으로 채점해야 한다. 심판 지시문 판을 바꾸면(ko-5 등) 기준도 그 판으로 다시 채점한다.
+3. **쌍별 (필요하면)** — `win_rate_min`이 null이라 승률은 참고값이고 게이트는 쌍별 파일을 요구하지 않는다. 표에 승률을 보려면:
+
+   ```powershell
+   & $jp -I -X utf8 eval/answer/pairwise.py --a <기준 답변.json> --b <후보 답변.json> --refusal-a <기준 채점.json> --refusal-b <후보 채점.json> `
+       --base-url http://127.0.0.1:18434/v1 --model qwen3:30b-a3b-instruct-2507-q4_K_M --label <쌍 라벨> --issue 211
+   ```
+
+4. **게이트** (LLM 호출 없음, 이 PC). 결과(`--out`)는 저장소 밖, 기준 파일 폴더도 건드리지 않게 따로 준다:
+
+   ```powershell
+   $A = '..\work_synth\w48_21\work\answers'
+   uv run --no-project --with-requirements requirements-test.txt python -I -X utf8 eval/promptfoo/answer_gate.py `
+       --cand "$A\w51_196v2_41mini_r1.json" "$A\judge\w51_ko4_baseline_41mini_196v2_r1.json" `
+       [--cand <후보 답변.json> <후보 채점.json> ...] [--pair <쌍별.json> ...] --out <저장소 밖 폴더>
+   ```
+
+   기준 파일만 넘기면(기준 = 유일한 후보) 종료 코드 0 — 2026-12-16 확인: 충실도 90.6%·적합도 87.5%·인용 90.6%·'모른다' 100%·회피 0%·심판 오류 0, 판정 '기준'.
+   기준과 같은 후보(같은 모델·판)를 두 번 넘기면 "같은 후보가 둘 이상"으로 멈추므로 기준 파일은 한 번만 넘긴다.
+
+- **`pod_judge.ps1`을 쓰는 경우:** 이 스크립트는 #195 측정 다섯 단계(표본·지난 42건·pw-3·일치도)만 돌리고 기준 답변은 채점하지 않는다.
+  파드 준비(`pod_setup.sh`: Ollama 판 고정·다이제스트 확인·예열)와 터널(127.0.0.1:18434 → 파드 11434)을 이 스크립트가 맡으므로, 같은 파드에서 기준도 채점하려면
+  스크립트가 도는 동안(터널이 열려 있는 동안) 다른 창에서 2번 명령을 돌린다 — 스크립트가 끝나면 터널을 닫는다. 기준만 채점할 때는 `pod_setup.sh`로 준비한 파드에
+  `scripts/lib/remote.ps1` `Start-PodTunnel`로 터널을 열고 2번만 돌린다(파드는 사용자가 켜고 끈다). 2026-12-15 기준 채점도 #195와 같은 파드 세션에서 만들었다.
 
 ### 검색 개선 — 합성 세트 (https://github.com/reddol18/docflow/issues/61, 2026-11-24 이 PC, `eval/search_synth.py`)
 합성 세트로만 잰다 (2026-11-24 결정 — AI Hub 자료는 외부로 보내지 않음): (A) `eval/data/synth_answer_queries.jsonl` 42건(답 있음 32)

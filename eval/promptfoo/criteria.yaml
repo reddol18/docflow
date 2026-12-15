@@ -12,7 +12,7 @@ extract:
   parse_error_max: 0         # 응답이 JSON으로 읽히지 않은 문서가 있으면 실패
 
 # 검색 답변 채점 (https://github.com/reddol18/docflow/issues/22 조건 3) — eval/promptfoo/answer_gate.py가 읽는다.
-# 후보 = 답변 파일(eval/answer/gen_answers.py, 모델 × 답변 지시문 판) + 그 심판 결과(eval/answer/judge.py, ko-2) + 기준과의 쌍별 결과
+# 후보 = 답변 파일(eval/answer/gen_answers.py, 모델 × 답변 지시문 판) + 그 심판 결과(eval/answer/judge.py, 지금 ko-4) + 기준과의 쌍별 결과
 # (eval/answer/pairwise.py). 지표는 #21에서 사람과 일치도를 확인한 것만: 근거 충실도·질문 적합도·'모른다'(문맥 정밀도·재현율은
 # 검색만 보므로 표에만 — 같은 검색 결과(--reuse-retrieval)면 후보끼리 같다). 인용 정확도는 ko-3 재측정(2026-12-03)으로 일치도 '사용'이
 # 됐고, 2026-12-03 사용자 결정으로 게이트에 넣었다 — 기준값은 다른 지표와 같은 방식(기준 대비 통과율 하락 %p),
@@ -20,9 +20,16 @@ extract:
 # 통과율은 이진 판정(P/F) 비율이고 %p로 비교한다. 42건 기준 1건 = 충실도 약 5.6%p(판정 18건)·적합도 3.1%p(32건)·'모른다' 10%p(10건).
 # 정한 날: 2026-11-24 사용자 결정 (https://github.com/reddol18/docflow/issues/22#issuecomment-7121099093) — 제안값 그대로.
 answer:
-  baseline:                       # 지금 운영 /ask: app/llm.py OPENAI_MODELS["chat"] + 운영 답변 지시문(app/llm.ANSWER_PROMPT)
-    model: gpt-4o-mini
+  # 기준 = 지금 운영 /ask: app/llm.py OPENAI_MODELS["chat"] + 운영 답변 지시문(app/llm.ANSWER_PROMPT, #196 최종판 — 2026-12-15).
+  # 고정 방법 (https://github.com/reddol18/docflow/issues/211, 2026-12-16 사용자 결정): 운영에서 읽지 않고 여기 적어 두고,
+  # tests/test_answer_matrix.py가 운영 값과 대조한다 — 운영 모델·지시문을 바꾸면 그 시험이 실패한다. 그때는 기준 답변·채점을
+  # 새로 만들고(docs/design.md '답변 게이트 기준 파일 만들기') 아래 세 값을 고친다.
+  # prompt = gen_answers.answer_prompts()의 판 이름, prompt_sha256 = 그 지시문 해시(eval/embed_compare.digest — 답변 파일
+  # settings.answer_prompt_sha256과 같은 셈). answer_gate.py는 이름과 해시가 모두 같은 후보만 기준으로 본다.
+  baseline:
+    model: gpt-4.1-mini
     prompt: current
+    prompt_sha256: 7d1da001d1e8e855f3c5d2bb584009ef50cc59a90901df068095b0d9ebb9f251
   faithfulness_pass_drop_pp_max: 10.0       # 근거 충실도 통과율이 기준보다 이만큼(%p) 넘게 떨어지면 실패
   answer_relevancy_pass_drop_pp_max: 10.0   # 질문 적합도 통과율
   citation_accuracy_pass_drop_pp_max: 10.0  # 인용 정확도 통과율 (#195, 2026-12-15 사용자 결정)

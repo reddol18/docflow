@@ -361,10 +361,12 @@ def summary(faith, rel, dk, ref_ans, errors=0, n_f=18, n_r=32, cite=0.9, n_c=18)
     return out
 
 
-def write_cand(d, name, model, s, prompt="current", latency=True, judge_model="j", usd=0.001, priced=True):
+def write_cand(d, name, model, s, prompt="current", latency=True, judge_model="j", usd=0.001, priced=True, sha=None):
     ids = ["a1", "a2"]
     ans = {"label": name, "chat_model": model, "answer_prompt": prompt, "queries_sha256": "h", "priced": priced,
            "rows": [{"id": i, "usd": usd, **({"latency_ms": 1000 * (k + 1)} if latency else {})} for k, i in enumerate(ids)]}
+    if sha:
+        ans["settings"] = {"answer_prompt_sha256": sha}
     jdg = {"answers_file": f"{name}.json", "complete": True, "judged": 2, "planned": 2,
            "metrics_judged": ["faithfulness", "answer_relevancy", "context_precision", "context_recall", "citation_accuracy",
                               "refusal"],
@@ -400,9 +402,66 @@ def crit(**kw):
 def test_answer_gate_criteria_file_matches_keys(agate):
     c = yaml.safe_load((ROOT / "eval" / "promptfoo" / "criteria.yaml").read_text(encoding="utf-8"))["answer"]
     assert set(c) == set(CRIT["answer"])  # 판정 함수가 읽는 이름과 설정 파일이 같다
-    assert c["baseline"] == {"model": "gpt-4o-mini", "prompt": "current"}
+    assert set(c["baseline"]) == {"model", "prompt", "prompt_sha256"}
     assert c["citation_accuracy_pass_drop_pp_max"] == 10.0  # #195 결정 4 (2026-12-15)
     assert set(agate.CRIT_METRIC) <= set(c)  # 기준값 이름은 모두 설정 파일에 있다
+
+
+def baseline_drift(ga, baseline):
+    """criteria.yaml answer.baseline과 지금 운영 /ask(app/llm.py)가 어긋난 곳 — 빈 목록이면 같다"""
+    from app import llm
+    want_sha = ga.ec.digest(llm.ANSWER_PROMPT)
+    drift = []
+    if baseline.get("model") != llm.OPENAI_MODELS["chat"]:
+        drift.append(f"모델: 기준 {baseline.get('model')} / 운영 {llm.OPENAI_MODELS['chat']}")
+    if baseline.get("prompt_sha256") != want_sha:
+        drift.append(f"지시문 해시: 기준 {baseline.get('prompt_sha256')} / 운영 {want_sha}")
+    if ga.answer_prompts().get(baseline.get("prompt")) != llm.ANSWER_PROMPT:
+        drift.append(f"판 이름 {baseline.get('prompt')}이 운영 지시문(gen_answers 'current')이 아니다")
+    return drift
+
+
+def test_answer_baseline_matches_production(ga):
+    """#211 조건 1·2: 기준선 = 지금 운영 /ask(OPENAI_MODELS["chat"] + ANSWER_PROMPT 해시). 운영 모델·지시문을 바꾸면 여기서
+    실패한다 — 기준 답변·채점을 새로 만들고(docs/design.md '답변 게이트 기준 파일 만들기') criteria.yaml baseline을 고친다"""
+    c = yaml.safe_load((ROOT / "eval" / "promptfoo" / "criteria.yaml").read_text(encoding="utf-8"))["answer"]
+    assert baseline_drift(ga, c["baseline"]) == []
+
+
+def test_answer_baseline_drift_detected(ga, monkeypatch):
+    """운영이 바뀌었는데 기준선이 그대로면 대조가 어긋남을 잡는다 (모델·지시문 따로)"""
+    from app import llm
+    c = yaml.safe_load((ROOT / "eval" / "promptfoo" / "criteria.yaml").read_text(encoding="utf-8"))["answer"]["baseline"]
+    monkeypatch.setitem(llm.OPENAI_MODELS, "chat", "gpt-9-mini")
+    assert [d for d in baseline_drift(ga, c) if d.startswith("모델")]
+    monkeypatch.setitem(llm.OPENAI_MODELS, "chat", c["model"])
+    monkeypatch.setattr(llm, "ANSWER_PROMPT", llm.ANSWER_PROMPT + "\n새 규칙.")
+    drift = baseline_drift(ga, c)
+    assert len(drift) == 1 and drift[0].startswith("지시문 해시")
+
+
+def test_answer_gate_baseline_hash_and_zero_error(agate, ga, tmp_path):
+    """기준에 해시가 적혀 있으면 이름·해시가 모두 같은 후보만 기준. 기준 후보 0개 오류는 후보마다 판 이름·해시와 원인을 보인다
+    (#211 조건 4, #209 2차 리뷰 nit)"""
+    from app import llm
+    cur = ga.ec.digest(llm.ANSWER_PROMPT)
+    want = crit(baseline={"model": "gpt-4.1-mini", "prompt": "current", "prompt_sha256": cur})
+    base = write_cand(tmp_path, "base", "gpt-4.1-mini", summary(0.8, 0.9, 1.0, 0.4), sha=cur)
+    code, _, data = agate.run([base], [], want)  # 기준 하나만 넘겨도 돈다 (기준 = 후보)
+    assert code == 0 and data["candidates"][0]["verdict"] == "기준"
+    old = write_cand(tmp_path, "old", "gpt-4.1-mini", summary(0.8, 0.9, 1.0, 0.4), sha="deadbeef" * 8)  # 운영 지시문이 바뀌기 전 'current'
+    other = write_cand(tmp_path, "other", "gpt-4o-mini", summary(0.8, 0.9, 1.0, 0.4), sha=cur)
+    with pytest.raises(agate.InputError) as e:
+        agate.run([old, other], [], want)
+    msg = str(e.value)
+    for part in ("기준 후보가 0개", f"판 current (해시 {cur[:8]})", "old.json = 모델 gpt-4.1-mini, 판 sha:deadbeef (해시 deadbeef)",
+                 f"other.json = 모델 gpt-4o-mini, 판 current (해시 {cur[:8]})", "원인: 기준 모델 후보의 판 이름·해시가 기준과 다르다"):
+        assert part in msg, msg
+    with pytest.raises(agate.InputError, match="원인: 기준 모델로 만든 답변 파일이 없다"):
+        agate.run([other], [], want)
+    nosha = write_cand(tmp_path, "nosha", "gpt-4.1-mini", summary(0.8, 0.9, 1.0, 0.4))  # 해시 없는 옛 파일(#21)은 기준이 못 됨
+    with pytest.raises(agate.InputError, match=r"nosha.json = 모델 gpt-4.1-mini, 판 current \(해시 없음\)"):
+        agate.run([nosha], [], want)
 
 
 def test_answer_gate_citation_accuracy(agate, tmp_path):

@@ -5,7 +5,9 @@
   python -I -X utf8 eval/promptfoo/answer_gate.py --cand <답변.json> <심판.json> [--cand ...] [--pair <쌍별.json> ...] `
       [--criteria criteria.yaml] [--out 폴더]
   답변 = eval/answer/gen_answers.py, 심판 = eval/answer/judge.py (그 답변 파일을 채점한 것), 쌍별 = eval/answer/pairwise.py.
-후보 이름 = (답변 파일 chat_model, 답변 지시문 판 answer_prompt — 옛 파일은 지시문 해시로 찾음). 기준 = criteria.yaml answer.baseline.
+후보 이름 = (답변 파일 chat_model, 답변 지시문 판 answer_prompt — 옛 파일은 지시문 해시로 찾음). 기준 = criteria.yaml answer.baseline
+  (모델·판 이름, prompt_sha256이 있으면 답변 파일의 지시문 해시도 같아야 함 — https://github.com/reddol18/docflow/issues/211).
+  기준 답변·채점 파일을 만드는 명령은 docs/design.md '답변 게이트 기준 파일 만들기'.
 지표 (#21에서 사람과 일치도를 확인한 것만): faithfulness·answer_relevancy·citation_accuracy 통과율(P/(P+F))·평균, '모른다'(답 없는 질의),
   답 있는 질의 회피율, 문맥 정밀도·재현율(검색 — 표에만). 인용 정확도는 ko-3 재측정(#157)으로 '사용'이 되어 2026-12-03 사용자 결정으로
   게이트에 넣었다 — 다른 심판 지표와 같은 방식(citation_accuracy_pass_drop_pp_max, https://github.com/reddol18/docflow/issues/195).
@@ -84,7 +86,8 @@ def candidate(ans_path, judge_path):
     m = {k: {"pass": pct(s[k]["pass_rate"]) if k in judged else None, "n": s[k]["n"] if k in judged else 0,
              "mean": s[k]["mean"] if k in judged else None} for k in (*VALIDATED, *SHOWN)}
     lat = [r["latency_ms"] for r in sel if r.get("latency_ms") is not None]
-    return {"model": ans.get("chat_model"), "prompt": prompt_name(ans), "answers_file": Path(ans_path).name,
+    return {"model": ans.get("chat_model"), "prompt": prompt_name(ans),
+            "prompt_sha256": (ans.get("settings") or {}).get("answer_prompt_sha256"), "answers_file": Path(ans_path).name,
             "judge_file": Path(judge_path).name, "queries_sha256": ans.get("queries_sha256"), "ids": sorted(ids),
             "judge_model": (jdg.get("judge") or {}).get("model"), "judge_digest": (jdg.get("judge") or {}).get("ollama_digest"),
             "judge_prompts": (jdg.get("prompts") or {}).get("sha256"), "judge_version": (jdg.get("prompts") or {}).get("version"),
@@ -113,6 +116,33 @@ def check_same(cands):
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
         raise InputError(f"같은 후보(모델, 지시문 판)가 둘 이상: {dup}")
+
+
+def is_baseline(c, want):
+    """criteria.yaml answer.baseline과 같은 후보인가 — 모델·판 이름, 그리고 기준에 지시문 해시가 적혀 있으면 그 해시도
+    (https://github.com/reddol18/docflow/issues/211)"""
+    sha = want.get("prompt_sha256")
+    return c["model"] == want.get("model") and c["prompt"] == want.get("prompt") and (not sha or c["prompt_sha256"] == sha)
+
+
+def _sha8(sha):
+    return sha[:8] if sha else "없음"
+
+
+def baseline_error(want, cands, n):
+    """기준 후보가 꼭 하나가 아닐 때의 오류 문구 — 기준과 후보마다 모델·판 이름·지시문 해시를 보이고 원인을 짚는다"""
+    head = (f"기준 후보가 {n}개다 — 꼭 하나. 기준(criteria.yaml answer.baseline): 모델 {want.get('model')}, "
+            f"판 {want.get('prompt')} (해시 {_sha8(want.get('prompt_sha256'))})")
+    rows = "; ".join(f"{c['answers_file']} = 모델 {c['model']}, 판 {c['prompt']} (해시 {_sha8(c['prompt_sha256'])})" for c in cands)
+    if n > 1:
+        why = "같은 기준 후보를 둘 이상 넘겼다 — 하나만 넘긴다"
+    elif not any(c["model"] == want.get("model") for c in cands):
+        why = "기준 모델로 만든 답변 파일이 없다"
+    else:
+        why = ("기준 모델 후보의 판 이름·해시가 기준과 다르다 — 판 이름은 답변 파일의 지시문 해시로 다시 붙인다"
+               "(gen_answers.prompt_name_of). 운영 지시문이 바뀐 뒤의 옛 답변이면 지금 지시문으로 기준 답변·채점을 새로 만든다"
+               " (docs/design.md '답변 게이트 기준 파일 만들기')")
+    return f"{head}. 후보: {rows}. 원인: {why}"
 
 
 def attach_pairs(cands, base, pair_paths):
@@ -242,9 +272,9 @@ def run(cand_args, pair_paths, crit_all):
     want = crit.get("baseline") or {}
     cands = [candidate(a, j) for a, j in cand_args]
     check_same(cands)
-    base = [c for c in cands if c["model"] == want.get("model") and c["prompt"] == want.get("prompt")]
+    base = [c for c in cands if is_baseline(c, want)]
     if len(base) != 1:
-        raise InputError(f"기준 후보 {want}가 {len(base)}개다 — 꼭 하나")
+        raise InputError(baseline_error(want, cands, len(base)))
     base = base[0]
     precheck(cands, crit)
     pairs = attach_pairs(cands, base, pair_paths)
