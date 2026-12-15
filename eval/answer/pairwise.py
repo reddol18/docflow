@@ -11,6 +11,11 @@
       ('모른다' refusal 판정 — #21에서 사람과 맞춘 지표)를 주면, 두 답이 모두 '모른다'인 쌍은 심판을 부르지 않고 무승부
       (rule = both_refused, 요약의 rule_ties_both_refused). 어느 한쪽 판정이 없거나 오류면 규칙을 쓰지 않고 심판에 보낸다.
 호출 상한: --max-calls (기본 쌍 수 × 3 — 두 순서 + SDK 재시도 몫). 닿으면 그 요청을 보내지 않고 그때까지를 저장하고 멈춘다.
+pw-3 (https://github.com/reddol18/docflow/issues/195 결정 3): 지시문이 판정 전에 항목별 비교(comparison)를 먼저 쓰게 한다 —
+      순서마다 결과에 남기고(orders.<ab|ba>.comparison), 요약에 비교를 쓴 판정 수(with_comparison)를 낸다.
+      두 순서가 같아야 승인 규칙은 위와 같다.
+      비교 글 때문에 응답이 길어져 --max-tokens 기본을 2048로 올렸다 (pw-2는 512, 출력 평균 약 110토큰. 리허설 qwen3:4b는
+      비교를 되풀이해 1024에서 잘렸다). 응답은 세 칸 JSON 스키마(VERDICT_FORMAT)로 받는다.
 승률: (승 + 무승부 × 0.5) / 판정 수. 첫 자리 선택률 = 무승부가 아닌 판정 중 답 A(첫 자리)를 고른 비율 — 0.5에서 멀면 자리 쏠림.
 문서: 두 파일의 가져온 문서를 합쳐(a 순서, 그다음 b에만 있는 것) 넘긴다 — gen_answers --reuse-retrieval로 만든 파일끼리면 같다.
 결과: <a 답변 폴더>/pairwise/<label>.json — 질의별 두 순서의 판정·이유, 합친 결과, 요약. 저장소 밖에만 쓴다.
@@ -94,7 +99,8 @@ WINNER = {"a": "A", "b": "B", "tie": "tie", "무승부": "tie", "동점": "tie",
 
 
 def parse_verdict(text):
-    """심판 응답 글 → (자리 'A'·'B'·'tie', 이유). JSON이 아니면 첫 {...}를 찾는다. 못 읽으면 ValueError"""
+    """심판 응답 글 → (자리 'A'·'B'·'tie', 이유, 항목별 비교). JSON이 아니면 첫 {...}를 찾는다. 못 읽으면 ValueError.
+    comparison(pw-3: 판정 전에 쓰는 항목별 비교)은 없으면 None — 글이 아니면(목록·객체) JSON 글로 바꿔 남긴다"""
     text = (text or "").strip()
     try:
         obj = json.loads(text)
@@ -108,7 +114,10 @@ def parse_verdict(text):
     w = WINNER.get(str(obj.get("winner", "")).strip().lower())
     if w is None:
         raise ValueError(f"winner 값을 모름: {str(obj.get('winner'))[:20]}")
-    return w, str(obj.get("reason", ""))[:500]
+    comp = obj.get("comparison")
+    if comp is not None and not isinstance(comp, str):
+        comp = json.dumps(comp, ensure_ascii=False)
+    return w, str(obj.get("reason", ""))[:500], (comp[:1500] if comp is not None else None)
 
 
 def combine(pos_ab, pos_ba):
@@ -133,13 +142,22 @@ def summarize(rows):
             "win_rate_a": round((cnt["a"] + 0.5 * cnt["tie"]) / n, 4) if n else None,
             "win_rate_b": round((cnt["b"] + 0.5 * cnt["tie"]) / n, 4) if n else None,
             "first_position_rate": round(pos.count("A") / len(pos), 3) if pos else None,
+            "with_comparison": sum(1 for r in ok for o in r["orders"].values() if o and o.get("comparison")),
             "different_retrieval": sum(1 for r in ok if not r["same_retrieval"]),
             "errors": len(rows) - n}
 
 
+# pw-3: 세 칸(comparison → reason → winner)을 스키마로 묶는다 — json_object만으로는 작은 심판이 비교만 쓰고 winner를 빠뜨렸다
+# (#195 리허설, 이 PC qwen3:4b). Ollama·OpenAI 둘 다 OpenAI 호환 structured output(json_schema)을 받는다. 칸 순서는 지시문과 같다.
+VERDICT_FORMAT = {"type": "json_schema", "json_schema": {"name": "pairwise_verdict", "strict": True, "schema": {
+    "type": "object", "additionalProperties": False, "required": ["comparison", "reason", "winner"],
+    "properties": {"comparison": {"type": "string"}, "reason": {"type": "string"},
+                   "winner": {"type": "string", "enum": ["A", "B", "tie"]}}}}}
+
+
 async def ask(client, model, msgs, max_tokens):
     r = await client.chat.completions.create(model=model, messages=msgs, temperature=0, max_tokens=max_tokens,
-                                             response_format={"type": "json_object"})
+                                             response_format=VERDICT_FORMAT)
     return parse_verdict(r.choices[0].message.content)
 
 
@@ -160,9 +178,9 @@ async def judge_row(client, model, prompts, ra, rb, max_tokens, refused=None):
     pair = {"ab": (ra["answer"], rb["answer"]), "ba": (rb["answer"], ra["answer"])}
     for order, (first, second) in pair.items():
         try:
-            pos, reason = await ask(client, model, messages(prompts, ra["question"], ra.get("expected_answer"), docs,
-                                                            first, second), max_tokens)
-            out["orders"][order] = {"position": pos, "reason": reason}
+            pos, reason, comp = await ask(client, model, messages(prompts, ra["question"], ra.get("expected_answer"), docs,
+                                                                  first, second), max_tokens)
+            out["orders"][order] = {"position": pos, "reason": reason, **({"comparison": comp} if comp is not None else {})}
         except Exception as e:  # noqa: BLE001 — 형식이 안 맞는 응답 등. 그 질의만 승률에서 뺀다
             leak = jd.leak_in(e)
             if leak is not None:
@@ -275,7 +293,8 @@ def main(argv=None):
     ap.add_argument("--label", required=True)
     ap.add_argument("--ids", default="")
     ap.add_argument("--prompts", default=str(PROMPTS))
-    ap.add_argument("--max-tokens", type=int, default=512)
+    ap.add_argument("--max-tokens", type=int, default=2048)
+    ap.add_argument("--issue", type=int, default=22, help="결과에 남길 이슈 번호 (pw-3 재측정은 195)")
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--out", default="")
     ap.add_argument("--deadline-utc", default="", help="이 시각(예: 2026-11-25T01:00:00Z)이 지나면 새 질의를 시작하지 않고 그때까지를 저장")
@@ -309,7 +328,7 @@ def main(argv=None):
     holder = {}
 
     def save(out, done):
-        res = {"label": a.label, "issue": "https://github.com/reddol18/docflow/issues/22",
+        res = {"label": a.label, "issue": f"https://github.com/reddol18/docflow/issues/{a.issue}",
                "a": side_of(a.a, ans_a), "b": side_of(a.b, ans_b), "queries_sha256": ans_a.get("queries_sha256"),
                "complete": done, "judged": len(out), "planned": len(rows),
                "judge": {"base_url": base, "model": a.model, "response_models": meter.dump()["models"],

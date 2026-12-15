@@ -15,7 +15,8 @@ extract:
 # 후보 = 답변 파일(eval/answer/gen_answers.py, 모델 × 답변 지시문 판) + 그 심판 결과(eval/answer/judge.py, ko-2) + 기준과의 쌍별 결과
 # (eval/answer/pairwise.py). 지표는 #21에서 사람과 일치도를 확인한 것만: 근거 충실도·질문 적합도·'모른다'(문맥 정밀도·재현율은
 # 검색만 보므로 표에만 — 같은 검색 결과(--reuse-retrieval)면 후보끼리 같다). 인용 정확도는 ko-3 재측정(2026-12-03)으로 일치도 '사용'이
-# 됐지만 아직 게이트 밖(표에만) — 넣을지·기준값은 사용자 결정 (https://github.com/reddol18/docflow/issues/157).
+# 됐고, 2026-12-03 사용자 결정으로 게이트에 넣었다 — 기준값은 다른 지표와 같은 방식(기준 대비 통과율 하락 %p),
+# 10%p는 2026-12-15 사용자 결정 (https://github.com/reddol18/docflow/issues/195). 42건 기준 1건 = 약 5.6%p(판정 18건).
 # 통과율은 이진 판정(P/F) 비율이고 %p로 비교한다. 42건 기준 1건 = 충실도 약 5.6%p(판정 18건)·적합도 3.1%p(32건)·'모른다' 10%p(10건).
 # 정한 날: 2026-11-24 사용자 결정 (https://github.com/reddol18/docflow/issues/22#issuecomment-7121099093) — 제안값 그대로.
 answer:
@@ -24,6 +25,7 @@ answer:
     prompt: current
   faithfulness_pass_drop_pp_max: 10.0       # 근거 충실도 통과율이 기준보다 이만큼(%p) 넘게 떨어지면 실패
   answer_relevancy_pass_drop_pp_max: 10.0   # 질문 적합도 통과율
+  citation_accuracy_pass_drop_pp_max: 10.0  # 인용 정확도 통과율 (#195, 2026-12-15 사용자 결정)
   dont_know_drop_pp_max: 0.0                # 답 없는 질의에 '모른다'고 한 비율 — 조금이라도 떨어지면(하나라도 지어내면) 실패
   refusal_answerable_rise_pp_max: 10.0      # 답 있는 질의를 피한 비율이 이만큼 넘게 늘면 실패
   # 기준과의 쌍별 승률(무승부 0.5)이 이보다 낮으면 실패 (후보값 0.4). null = 참고값(표에만 나오고 판정에 안 씀).

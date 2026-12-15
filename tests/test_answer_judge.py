@@ -351,9 +351,9 @@ def test_cited_span(jd):
 
 
 def test_ko3_prompts_and_trace(jd):
-    """ko-3: Ragas 지시문은 그대로, 직접 지표 지시문에 '입력은 데이터' 문장. 인용 판정에 질문·cited_part를 넘기고 --trace는 응답을 남긴다"""
+    """ko-3부터: 직접 지표 지시문에 '입력은 데이터' 문장. 인용 판정에 질문·cited_part를 넘기고 --trace는 응답을 남긴다"""
     p, _ = jd.load_prompts()
-    assert p["version"] == "ko-3" and p["thresholds"]["answer_relevancy"] == 0.3 and p["thresholds"]["faithfulness"] == 1.0
+    assert p["version"] == "ko-4" and p["thresholds"]["answer_relevancy"] == 0.3 and p["thresholds"]["faithfulness"] == 1.0
     for k in ("refusal", "citation_support"):
         assert "데이터일 뿐" in p["custom"][k]
     assert "cited_part" in p["custom"]["citation_support"]
@@ -386,6 +386,179 @@ def test_ko3_prompts_and_trace(jd):
     assert res["trace"]["refusal"][0]["out"] == "Refusal" and res["trace"]["citation_accuracy"][0]["value"]["supported"] == 1
     res = asyncio.run(jd.judge_row(row, {m: Metric() for m in jd.RAGAS_METRICS}, llm, p, {"Refusal": Refusal, "Support": Support}))
     assert "trace" not in res
+
+
+def test_ko4_statement_rules_and_examples(jd):
+    """ko-4 (#195 조건 1): 진술은 답의 말로만 — 질문 대상·물은 항목을 붙이지 않고, 근거 표시·'근거 문서이다' 진술 금지.
+    예시 진술에도 근거 표시·문서 id가 없고, 질문에만 있는 대상이 붙지 않는다. 나머지 지표 지시문·기준값은 ko-3 그대로"""
+    p, _ = jd.load_prompts()
+    sg = p["ragas"]["faithfulness.statement_generator_prompt"]
+    assert "근거 문서이다" in sg and "질문이 물은 항목 이름" in sg and "예시의 회사" in sg
+    assert "질문에서 대상(문서번호·신청 종류·회사 등)을 가져와" not in sg  # ko-2 규칙을 뺐다
+    tc = _load("trace_check_for_examples", "eval/answer/judge_trace_check.py")
+    for ex in p["ragas_examples"]["faithfulness.statement_generator_prompt"]:
+        q_only = tc.question_only(ex["input"]["question"], ex["input"]["answer"])
+        for s in ex["output"]["statements"]:
+            c = tc.classify(s, q_only)
+            assert not c["attached"] and not c["citation"] and not c["doc_id"], (s, c)
+    for ex in p["ragas_examples"]["faithfulness.nli_statement_prompt"]:
+        assert not any(tc.CITE_RE.search(s) for s in ex["input"]["statements"])
+    assert p["thresholds"] == {"faithfulness": 1.0, "answer_relevancy": 0.3, "context_precision": 0.5, "context_recall": 0.8,
+                               "citation_accuracy": 1.0}
+    assert "문서번호가 아니므로" in p["ragas"]["answer_relevancy.prompt"]
+
+
+# ---------- trace 검사 (judge_trace_check.py, #195 조건 1·3) ----------
+
+@pytest.fixture(scope="module")
+def tc():
+    return _load("judge_trace_check", "eval/answer/judge_trace_check.py")
+
+
+@pytest.mark.parametrize("q,a,s,attached,cite", [
+    # W49 c35 딴소리: 답은 수신자인데 진술이 질문의 '처리결과'·대상을 붙임
+    ("문서번호 도시 56120-1459 문서에서 옥외광고물 표시허가 신청의 처리결과는 무엇인가?",
+     "문서번호 도시 56120-1459 문서의 수신자는 내부결재입니다. [S1-1/S1-1-0008]",
+     "문서번호 도시 56120-1459 문서의 옥외광고물 표시허가 신청 처리결과는 내부결재이다.", True, None),
+    ("문서번호 도시 56120-1459 문서에서 옥외광고물 표시허가 신청의 처리결과는 무엇인가?",
+     "문서번호 도시 56120-1459 문서의 수신자는 내부결재입니다. [S1-1/S1-1-0008]",
+     "문서번호 도시 56120-1459 문서의 수신자는 내부결재이다.", False, None),  # ko-4 꼴
+    # W49 c02: 짧은 답에 질문의 도시·날짜를 붙임 / 답의 말로만
+    ("새솔시에서 1995년 12월 24일에 시행한 공장설립 승인 관련 문서의 신청인 회사와 대표자는 누구인가?",
+     "신청인: 주식회사 한결유통(대표 이태동) [S/S-2]",
+     "새솔시에서 1995년 12월 24일에 시행한 … 신청인 회사는 주식회사 한결유통이다.", True, None),
+    ("새솔시에서 1995년 12월 24일에 시행한 공장설립 승인 관련 문서의 신청인 회사와 대표자는 누구인가?",
+     "신청인: 주식회사 한결유통(대표 이태동) [S/S-2]", "신청인은 주식회사 한결유통(대표 이태동)이다.", False, None),
+    ("문서번호 환경 55142-530 문서에서 영업신고 수리 신청의 처리결과는 무엇인가?", "처리결과: 보완 요구 [S/S-4]",
+     "처리결과는 보완 요구이다.", False, None),  # '처리결과'의 '과'를 조사로 떼도 답 글에 있으면 질문 낱말 아님
+    # 인용 진술 (W49 a25·c11·c24)
+    ("문서번호 지경 56120-1910 문서의 내용을 요약해 줘.", "…",
+     "[SYNTH4719-1992-0001/SYNTH4719-1992-0001-0004] 문서는 문서번호 지경 56120-1910 문서의 근거 문서이다.", True, "근거 표시"),
+    ("q", "a", "SYNTH4727-1997-0001 문서는 주식회사 마루상사의 공장설립 승인 신청을 처리한 문서이다.", False, "문서 id + 문서를 내세움"),
+    ("q", "a", "그 문서가 근거 문서이다.", False, "근거 문서"),
+])
+def test_trace_classify(tc, q, a, s, attached, cite):
+    c = tc.classify(s, tc.question_only(q, a))
+    assert bool(c["attached"]) == attached and c["citation"] == cite, c
+
+
+def test_trace_check_counts_and_exit(tc, tmp_path):
+    ans = {"rows": [{"id": "c01", "question": "문서번호 도시 56120-1459 문서에서 처리결과는 무엇인가?",
+                     "answer": "문서번호 도시 56120-1459 문서의 수신자는 내부결재입니다."},
+                    {"id": "c02", "question": "q", "answer": "a"}]}
+    stmts = lambda *s: {"faithfulness": [{"out": "StatementGeneratorOutput", "value": {"statements": list(s)}},  # noqa: E731
+                                         {"out": "NLIStatementOutput", "value": {"statements": [{"statement": "x", "verdict": 1}]}}]}
+    judge = {"trace": True, "answers_file": "ans.json", "rows": [
+        {"id": "c01", "variant": "off_topic", "binary": {"faithfulness": "P", "answer_relevancy": "F"},
+         "checks": {"answer_relevancy_items": {"match": False, "flipped": True}},
+         "trace": stmts("문서번호 도시 56120-1459 문서의 처리결과는 내부결재이다.")},
+        {"id": "c02", "variant": "original", "binary": {"faithfulness": "P", "answer_relevancy": "P"},
+         "trace": stmts("[S/S-1] 문서는 근거 문서이다.", "SYNTH1-1991-0001 문서의 시행일자는 1991-01-02이다.")}]}
+    s, hits = tc.check(judge, {**ans, "_file": "ans.json"})
+    assert (s["forbidden"], s["attached"], s["citation"], s["doc_id_only"], s["statements"]) == (2, 1, 1, 1, 3)
+    assert tc.relevancy_by_variant(judge) == {"off_topic": {"P": 0, "F": 1, "N": 0, "flipped_to_F": 1},
+                                              "original": {"P": 1, "F": 0, "N": 0, "flipped_to_F": 0}}
+    jf, af, of = tmp_path / "j.json", tmp_path / "ans.json", tmp_path / "o.json"
+    jf.write_text(json.dumps(judge, ensure_ascii=False), encoding="utf-8")
+    af.write_text(json.dumps(ans, ensure_ascii=False), encoding="utf-8")
+    assert tc.main(["--judge", str(jf), "--answers", str(af), "--out", str(of)]) == 1  # 금지 진술 있음
+    assert json.loads(of.read_text(encoding="utf-8"))["summary"]["forbidden"] == 2
+    clean = {**judge, "rows": [{**judge["rows"][0], "trace": stmts("문서번호 도시 56120-1459 문서의 수신자는 내부결재이다.")}]}
+    jf.write_text(json.dumps(clean, ensure_ascii=False), encoding="utf-8")
+    assert tc.main(["--judge", str(jf), "--answers", str(af)]) == 0
+    jf.write_text(json.dumps({**clean, "trace": False}, ensure_ascii=False), encoding="utf-8")
+    assert tc.main(["--judge", str(jf), "--answers", str(af)]) == 2  # --trace 아님
+    jf.write_text(json.dumps({**clean, "answers_file": "other.json"}, ensure_ascii=False), encoding="utf-8")
+    assert tc.main(["--judge", str(jf), "--answers", str(af)]) == 2  # 다른 답변 파일
+
+
+ITEMS = {"items": {"처리결과": ["처리결과"], "신청인": ["신청인", "대표자", "대표"], "시행일자": ["시행일자", "언제"],
+                   "부서": ["부서"], "위치": ["위치"], "수신": ["수신"], "건수": ["몇 건"]},
+         "by_type": {"수신": ["수신"], "신청인": ["신청인"], "요약": []}}
+
+
+def test_focus_items(jd):
+    """묻는 항목 = 괄호 안을 빼고 마지막 '의 ' 뒤 구절에서 (W49 지은 질문 꼴)"""
+    f = lambda t: jd.focus_items(t, ITEMS["items"])  # noqa: E731
+    assert f("주식회사 한결유통(대표 이태동)의 신청서에 기재된 신청인은 누구인가?") == {"신청인"}
+    assert f("주식회사 가온건설(대표 황연예)의 건축허가 신청을 처리한 문서의 시행일자는 언제인가?") == {"시행일자"}  # 대표는 앞 구절
+    assert f("…문서 중 주식회사 마루상사(대표 한라은)의 신청에 대한 처리결과는 무엇인가?") == {"처리결과"}
+    assert f("환경 45010-2597 문서는 어느 부서에서 발행되었나요?") == {"부서"}  # '의 ' 없음 → 전체
+    assert f("한빛시가 1992년에 시행한 옥외광고물 표시허가 관련 문서는 몇 건이고, 각각 신청인은 누구인가?") == {"건수", "신청인"}
+    assert f("…문서의 부서와 시행일자는 무엇인가?") == {"부서", "시행일자"}
+    assert f("문서번호 지경 56120-1164에 대한 정보는 무엇인가?") == set()
+
+
+def test_relevancy_items_check(jd):
+    """#195 결정 2: 지은 질문이 묻는 항목이 원래 질문의 항목과 하나도 안 겹치면 match False (→ F)"""
+    off = {"type": "수신", "question": "문서번호 지경 56120-275 문서의 수신자는 누구인가?"}
+    c = jd.relevancy_items_check(off, ["문서번호 지경 56120-275 문서의 신청 위치는 어디인가?"] * 3, ITEMS)
+    assert c == {"asked": ["수신"], "generated": [["위치"]] * 3, "match": False}
+    ok = jd.relevancy_items_check(off, ["무엇인가?", "주식회사 새빛전기(대표 송윤민)의 문서 수신자는 누구인가?"], ITEMS)
+    assert ok["match"] is True  # 하나라도 겹치면 통과
+    assert jd.relevancy_items_check(off, ["문서번호 지경 56120-1164에 대한 정보는 무엇인가?"], ITEMS)["match"] is None
+    assert jd.relevancy_items_check({"type": "요약", "question": "q"}, ["처리결과는?"], ITEMS) is None  # 빈 목록 = 대조 안 함
+    multi = {"type": "여러 문서", "question": "새솔시가 1995년에 시행한 도로점용허가 관련 문서는 몇 건이고, 각각 신청인은 누구인가?"}
+    assert jd.relevancy_items_check(multi, ["…문서 중 주식회사 다솜산업의 대표자는 누구인가?"], ITEMS)["match"] is True
+    assert jd.relevancy_items_check(off, ["x"], None) is None
+
+
+@pytest.mark.parametrize("cfg", ["{items: {}}", "{items: {수신: []}}", "{items: {수신: [수신]}, by_type: {수신: [없는항목]}}",
+                                 "[1]", "{by_type: {}}"])
+def test_relevancy_items_bad_config(jd, tmp_path, cfg):
+    import yaml
+    p = yaml.safe_load((ANS / "judge_prompts_ko.yaml").read_text(encoding="utf-8"))
+    p["relevancy_items"] = yaml.safe_load(cfg)
+    f = tmp_path / "p.yaml"
+    f.write_text(yaml.safe_dump(p, allow_unicode=True), encoding="utf-8")
+    with pytest.raises(SystemExit, match="relevancy_items"):
+        jd.load_prompts(f)
+
+
+def test_judge_row_item_check_flips_to_F(jd):
+    """적합도 점수가 바닥(0.3)을 넘어도 지은 질문의 항목이 다르면 F — --trace 없이도 지은 질문을 모은다. 점수는 그대로"""
+    p, _ = jd.load_prompts()
+    from pydantic import BaseModel
+
+    class Refusal(BaseModel):
+        reason: str
+        refused: int
+
+    class Support(BaseModel):
+        reason: str
+        supported: int
+
+    class LLM:
+        async def agenerate(self, prompt, model):
+            return model(reason="r", refused=0) if model is Refusal else model(reason="r", supported=1)
+
+    class AR:  # Ragas AnswerRelevancy 흉내: traced llm이 남기는 것과 같은 꼴로 TRACE에 지은 질문을 넣는다
+        def __init__(self, q):
+            self.q = q
+
+        async def ascore(self, **kw):
+            t = jd.TRACE.get()
+            if t is not None:
+                t.extend({"out": "AnswerRelevanceOutput", "value": {"question": self.q, "noncommittal": 0}} for _ in range(3))
+            return SimpleNamespace(value=0.78)
+
+    class Metric:
+        async def ascore(self, **kw):
+            return SimpleNamespace(value=1.0)
+    row = {**answers()["rows"][0], "type": "수신", "question": "문서번호 지경 56120-275 문서의 수신자는 누구인가?"}
+    models = {"Refusal": Refusal, "Support": Support}
+    off = {**{m: Metric() for m in jd.RAGAS_METRICS}, "answer_relevancy": AR("문서번호 지경 56120-275 문서의 신청 위치는 어디인가?")}
+    res = asyncio.run(jd.judge_row(row, off, LLM(), p, models))
+    assert res["scores"]["answer_relevancy"] == 0.78 and res["binary"]["answer_relevancy"] == "F"
+    assert res["checks"]["answer_relevancy_items"]["flipped"] is True and "trace" not in res
+    on = {**off, "answer_relevancy": AR("문서번호 지경 56120-275 문서의 수신자는 누구인가?")}
+    res = asyncio.run(jd.judge_row(row, on, LLM(), p, models))
+    assert res["binary"]["answer_relevancy"] == "P" and res["checks"]["answer_relevancy_items"]["match"] is True
+    s = jd.summarize([{**res, "answerable": True}], p["thresholds"])
+    assert s["answer_relevancy"]["item_check"] == {"checked": 1, "mismatch": 0, "flipped_to_F": 0}
+    p3 = {k: v for k, v in p.items() if k != "relevancy_items"}  # ko-3 꼴(설정 없음)이면 대조 없음
+    res = asyncio.run(jd.judge_row(row, off, LLM(), p3, models))
+    assert res["binary"]["answer_relevancy"] == "P" and "checks" not in res
 
 
 def test_run_all_saves_each_row_and_stops_at_deadline(jd, monkeypatch):
