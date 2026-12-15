@@ -18,7 +18,8 @@
   3. 일치도 (agreement.py --revision 1): 표본은 Claude 채점, 지난 42건은 사람 채점 (아래 기준 채점 파일, 새 채점 없음)
   4. pw-3 두 순서 (pairwise.py, 둘 다 '모른다'인 쌍은 W49 refusal 판정으로 규칙 비김)
   5. 쌍별 일치도 (pairwise_agreement.py --rejudge --revision 1): category(주 결과)·exclude(참고)
-  단계마다 OutDir\logs\<단계>.log. 오류(종료 코드)가 나면 멈춘다. 산출물이 이미 있는(심판·쌍별은 complete) 단계는 건너뛴다.
+  단계마다 OutDir\logs\<단계>.log. 오류(종료 코드)가 나면 멈춘다. 산출물이 이미 있고(심판·쌍별은 complete) 그 단계가 읽는
+  입력(앞 단계 산출물·기준 파일)보다 모두 새것인 단계만 건너뛴다 — 앞 단계를 다시 돌리면 뒤 단계도 다시 돈다.
   끝나면(오류여도) 터널을 닫고 단계별 초를 요약하고, 파드 모드면 "파드를 끄세요(/moni-pod:gpu-stop)"를 보인다.
 심판 env: F:\dev\venvs\docflow-judge (eval/answer/requirements.lock). 임베딩용 OpenAI 키는 judge.py가 기존 방식대로
   사용자 환경변수 OPENAI_API_KEY에서 직접 읽는다 — 이 스크립트는 키를 읽지도 찍지도 않는다.
@@ -101,10 +102,25 @@ function Test-Complete([string]$Path) {
     try { return [bool]((Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json).complete) } catch { return $false }
 }
 
-function Invoke-Step([string]$Name, [string[]]$Outputs, [scriptblock]$Body, [switch]$JsonComplete) {
-    $done = @($Outputs | Where-Object { if ($JsonComplete) { Test-Complete $_ } else { Test-Path -LiteralPath $_ } })
-    if ($Outputs.Count -and $done.Count -eq $Outputs.Count) {
-        Write-Host "[$Name] 건너뜀 — 산출물이 이미 있다: $($Outputs -join ', ')"
+function Test-StepDone([string[]]$Outputs, [string[]]$Inputs, [switch]$JsonComplete) {
+    # 건너뛰어도 되나: 산출물이 모두 있고(심판·쌍별은 complete) 각각이 그 단계가 읽는 입력 파일 모두보다 새것일 때만.
+    # 앞 단계를 다시 돌리면 그 산출물(=뒤 단계 입력)이 새것이 되어 뒤 단계도 다시 돈다 (리뷰 1차, 옛 산출물 재사용 막기)
+    if (-not $Outputs.Count) { return $false }
+    foreach ($o in $Outputs) {
+        if ($JsonComplete) { if (-not (Test-Complete $o)) { return $false } }
+        elseif (-not (Test-Path -LiteralPath $o)) { return $false }
+    }
+    $oldestOut = $Outputs | ForEach-Object { (Get-Item -LiteralPath $_).LastWriteTimeUtc } | Sort-Object | Select-Object -First 1
+    foreach ($i in @($Inputs | Where-Object { $_ })) {
+        if (-not (Test-Path -LiteralPath $i)) { return $false }
+        if ((Get-Item -LiteralPath $i).LastWriteTimeUtc -ge $oldestOut) { return $false }
+    }
+    return $true
+}
+
+function Invoke-Step([string]$Name, [string[]]$Outputs, [scriptblock]$Body, [switch]$JsonComplete, [string[]]$Inputs = @()) {
+    if (Test-StepDone $Outputs $Inputs -JsonComplete:$JsonComplete) {
+        Write-Host "[$Name] 건너뜀 — 산출물이 이미 있고 입력보다 새것: $($Outputs -join ', ')"
         $Results.Add([pscustomobject]@{ step = $Name; status = "건너뜀"; seconds = 0 }); return
     }
     Write-Host "`n[$Name] 시작 $((Get-Date).ToUniversalTime().ToString('HH:mm:ss'))Z"
@@ -220,32 +236,33 @@ try {
             Pw = Join-Path $OutDir "pw3_4omini_vs_41mini.json" }
     $common = @("--base-url", $script:Base, "--model", $Model, "--metrics", $Metrics, "--trace", "--issue", "195") + (Get-DeadlineArgs)
 
-    Invoke-Step "1_judge_sample" @($J.Sample) -JsonComplete {
+    # -Inputs: 그 단계가 읽는 파일. 산출물이 이것들보다 새것일 때만 건너뛴다 (Test-StepDone)
+    Invoke-Step "1_judge_sample" @($J.Sample) -JsonComplete -Inputs @($F.SampleAns) {
         $c = Invoke-Py "1_judge_sample" (@("$Here\judge.py", "--answers", $F.SampleAns, "--label", "w51_ko4_sample", "--out", $J.Sample) + $common + (Get-IdArgs $SampleIds))
         Assert-Code $c @(0) "표본 채점"
         if (-not (Test-Complete $J.Sample)) { throw "표본 채점이 끝까지 돌지 않았다 (마감 시각?)" }
     }
-    Invoke-Step "1_judge_old42" @($J.Old) -JsonComplete {
+    Invoke-Step "1_judge_old42" @($J.Old) -JsonComplete -Inputs @($F.OldAns) {
         $c = Invoke-Py "1_judge_old42" (@("$Here\judge.py", "--answers", $F.OldAns, "--label", "w51_ko4_old42", "--out", $J.Old) + $common + (Get-IdArgs $OldIds))
         Assert-Code $c @(0) "지난 42건 채점"
         if (-not (Test-Complete $J.Old)) { throw "지난 42건 채점이 끝까지 돌지 않았다 (마감 시각?)" }
     }
     $TC = @{ Sample = Join-Path $OutDir "trace_check_sample.json"; Old = Join-Path $OutDir "trace_check_old42.json" }
-    Invoke-Step "2_trace_check" @($TC.Sample, $TC.Old) {
+    Invoke-Step "2_trace_check" @($TC.Sample, $TC.Old) -Inputs @($J.Sample, $J.Old, $F.SampleAns, $F.OldAns) {
         $a = Invoke-Py "2_trace_check" @("$Here\judge_trace_check.py", "--judge", $J.Sample, "--answers", $F.SampleAns, "--out", $TC.Sample)
         $b = Invoke-Py "2_trace_check" @("$Here\judge_trace_check.py", "--judge", $J.Old, "--answers", $F.OldAns, "--out", $TC.Old)
         Assert-Code $a @(0, 1) "금지 진술 검사(표본)"; Assert-Code $b @(0, 1) "금지 진술 검사(지난 42건)"
         if ($a -or $b) { Write-Warning "금지 진술이 있다 — 완료 조건 1 미달 (측정값으로 기록하고 계속)" }
     }
     $AG = @{ Sample = Join-Path $OutDir "agreement_ko4_sample_claude.json"; Old = Join-Path $OutDir "agreement_ko4_old42_human.json" }
-    Invoke-Step "3_agreement" @($AG.Sample, $AG.Old) {
+    Invoke-Step "3_agreement" @($AG.Sample, $AG.Old) -Inputs @($J.Sample, $J.Old, $F.SampleHuman, $F.OldHuman, $F.OldAns) {
         $hs = Get-HumanSubset $F.SampleHuman $SampleIds "sample_claude"
         $ho = Get-HumanSubset $F.OldHuman $OldIds "old42_human"
         Assert-Code (Invoke-Py "3_agreement" @("$Here\agreement.py", "--human", $hs, "--judge", $J.Sample, "--revision", "1", "--out", $AG.Sample)) @(0) "일치도(표본)"
         Assert-Code (Invoke-Py "3_agreement" @("$Here\agreement.py", "--human", $ho, "--judge", $J.Old, "--revision", "1",
                                                "--gt-answers", $F.OldAns, "--out", $AG.Old)) @(0) "일치도(지난 42건)"
     }
-    Invoke-Step "4_pairwise_pw3" @($J.Pw) -JsonComplete {
+    Invoke-Step "4_pairwise_pw3" @($J.Pw) -JsonComplete -Inputs @($F.PairA, $F.PairB, $F.RefA, $F.RefB) {
         $c = Invoke-Py "4_pairwise_pw3" (@("$Here\pairwise.py", "--a", $F.PairA, "--b", $F.PairB, "--refusal-a", $F.RefA, "--refusal-b", $F.RefB,
                                             "--base-url", $script:Base, "--model", $Model, "--label", "w51_pw3_4omini_vs_41mini",
                                             "--out", $J.Pw, "--issue", "195") + (Get-DeadlineArgs) + (Get-IdArgs $PairIds))
@@ -255,7 +272,7 @@ try {
         if ($errs) { Write-Warning "pw-3 심판 응답을 못 읽은 쌍 $errs개 — 채점표에 든 쌍이면 5단계가 멈춘다. 다시 돌리려면 $($J.Pw)를 지우고 다시 실행" }
     }
     $PA = @{ Cat = Join-Path $OutDir "pw3_agreement_claude_category.json"; Exc = Join-Path $OutDir "pw3_agreement_claude_exclude.json" }
-    Invoke-Step "5_pairwise_agreement" @($PA.Cat, $PA.Exc) {
+    Invoke-Step "5_pairwise_agreement" @($PA.Cat, $PA.Exc) -Inputs @($J.Pw, $F.PairHuman, $F.PairKey) {
         $hp = Get-HumanSubset $F.PairHuman $PairIds "pw_claude"
         foreach ($rule in @(@("category", $PA.Cat), @("exclude", $PA.Exc))) {
             Assert-Code (Invoke-Py "5_pairwise_agreement" @("$Here\pairwise_agreement.py", "--human", $hp, "--key", $F.PairKey, "--pairwise", $J.Pw,

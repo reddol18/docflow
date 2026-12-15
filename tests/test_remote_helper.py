@@ -376,12 +376,16 @@ def test_pod_helpers(tmp_path):
     )
     r = run_ps(tmp_path, body)
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
-    pod_opts = SSH_OPTS + ["-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={kh}", "-o", "LogLevel=ERROR"]
-    assert json.loads(read(tmp_path, "argv_cmd.json")) == pod_opts + ["-p", "22011", "root@1.2.3.4", "cat > /tmp/x.sh"]
+    pod_opts = SSH_OPTS + ["-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={kh}", "-o", "LogLevel=ERROR",
+                           "-o", "ForwardAgent=no", "-o", "ForwardX11=no"]
+    # 명령 호출은 설정 파일의 포워딩까지 지우고(ClearAllForwardings=yes), 터널은 -L이 지워지지 않게 그 옵션을 넣지 않는다
+    assert json.loads(read(tmp_path, "argv_cmd.json")) == pod_opts + ["-o", "ClearAllForwardings=yes",
+                                                                      "-p", "22011", "root@1.2.3.4", "cat > /tmp/x.sh"]
     assert (tmp_path / "stdin.bin").read_bytes() == "#!/bin/sh\necho 한글\n".encode("utf-8")  # BOM·CR 없음
     assert read(tmp_path, "out.txt").splitlines() == ["POD_STEP install 3", "POD_READY ollama=0.40.16"]
     assert json.loads(read(tmp_path, "argv.json")) == pod_opts + ["-o", "ExitOnForwardFailure=yes", "-N", "-L",
                                                                   "127.0.0.1:18434:127.0.0.1:11434", "-p", "22011", "root@1.2.3.4"]
+    assert "ClearAllForwardings=yes" not in json.loads(read(tmp_path, "argv.json"))
     for i, want in enumerate(["파드 주소가 이상합니다", "파드 주소가 이상합니다", "파드 SSH 포트가 이상합니다"]):
         assert read(tmp_path, f"r{i}.txt").startswith(want), i
     assert len(calls(tmp_path)) == 2  # 잘못된 주소로는 ssh를 띄우지 않음

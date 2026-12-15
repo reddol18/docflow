@@ -1,10 +1,14 @@
 #!/bin/sh
 # 런파드 파드에 답변 심판 Ollama를 준비한다 (https://github.com/reddol18/docflow/issues/195 E).
-# 이 PC eval/answer/pod_judge.ps1이 ssh 표준 입력으로 보내 돌린다 (sh -s). 파드에서 직접: MODEL=... sh pod_setup.sh
+# 이 PC eval/answer/pod_judge.ps1이 ssh 표준 입력으로 /tmp/docflow_pod_setup.sh에 써 두고(cat >) 따로 sh로 돌린다.
+# 파드에서 직접: MODEL=... sh pod_setup.sh. POSIX sh만 쓴다 (bash 전용 문법 없음)
 # 하는 일 (차례로):
-#   1. 디스크 여유 확인 — 모델 폴더에 NEED_GB 이상 (모델이 이미 있으면 건너뜀)
-#   2. Ollama 설치, 판 고정(OLLAMA_VERSION — W49 #157·#158 측정과 같은 0.40.16). 이미 그 판이면 건너뜀
-#   3. 127.0.0.1에만 묶어 띄움 (밖에서는 SSH 터널로만 닿는다). 이미 떠 있으면 판만 확인
+#   1. 디스크 여유 확인 — 모델 폴더에 NEED_GB 이상 (그 모델 이름:태그의 manifest가 이미 있으면 건너뜀)
+#   2. Ollama 설치, 판 고정(OLLAMA_VERSION — W49 #157·#158 측정과 같은 0.40.16). 이미 그 판이면 건너뜀.
+#      고정은 설치 뒤 판 확인뿐 — install.sh·바이너리 해시는 대조하지 않는다
+#   3. 127.0.0.1에만 묶어 띄움 (밖에서는 SSH 터널로만 닿는다). 이미 떠 있으면 판을 확인하고 재사용.
+#      새로 띄웠든 재사용이든 그 포트의 LISTEN 주소를 ss → netstat → /proc/net/tcp·tcp6 차례로 보고,
+#      127.0.0.1·::1 밖이 하나라도 있거나 셋 다 못 보면 멈춤
 #   4. 모델 받기, 다이제스트가 W49 기록(EXPECT_DIGEST)과 같은지 확인 — 다르면 멈춤 (EXPECT_DIGEST=''이면 확인 안 함)
 #   5. 모델을 GPU에 올림(예열, keep_alive) — 첫 채점 질의가 적재 시간을 먹지 않게
 # 출력: 단계마다 'POD_STEP <단계> <초>' 한 줄, 끝에 'POD_READY …' 한 줄. 실패하면 'POD_FAIL <이유>'와 종료 코드 1.
@@ -52,6 +56,47 @@ for x in json.load(sys.stdin).get("models",[]):
     OLLAMA_HOST="127.0.0.1:$PORT" ollama list 2>/dev/null | awk -v m="$MODEL" '$1==m{print $2}'
   fi
 }
+manifest_path() {  # 그 모델 이름:태그의 manifest 파일 (Ollama: manifests/registry.ollama.ai/library/<name>/<tag>)
+  _n=${MODEL%%:*}
+  case "$MODEL" in *:*) _t=${MODEL#*:} ;; *) _t=latest ;; esac
+  case "$_n" in
+    *.*/*) echo "$MODELS_DIR/manifests/$_n/$_t" ;;                    # 다른 레지스트리 (예: hf.co/user/repo)
+    */*)   echo "$MODELS_DIR/manifests/registry.ollama.ai/$_n/$_t" ;; # user/model
+    *)     echo "$MODELS_DIR/manifests/registry.ollama.ai/library/$_n/$_t" ;;
+  esac
+}
+# PORT에서 LISTEN 중인 로컬 주소: ss → netstat → /proc/net/tcp·tcp6 중 처음으로 그 포트를 본 것.
+# BIND_TOOL·BIND_ADDRS에 남긴다. 셋 다 못 보면 1 (도구가 없거나 그 포트 줄이 안 보임)
+listen_addrs() {
+  BIND_TOOL=; BIND_ADDRS=
+  if command -v ss >/dev/null 2>&1; then
+    BIND_ADDRS=$(ss -ltn 2>/dev/null | awk -v p=":$PORT" 'NR>1 && substr($4, length($4)-length(p)+1)==p {print $4}')
+    [ -n "$BIND_ADDRS" ] && { BIND_TOOL=ss; return 0; }
+  fi
+  if command -v netstat >/dev/null 2>&1; then
+    BIND_ADDRS=$(netstat -ltn 2>/dev/null | awk -v p=":$PORT" 'NR>2 && substr($4, length($4)-length(p)+1)==p {print $4}')
+    [ -n "$BIND_ADDRS" ] && { BIND_TOOL=netstat; return 0; }
+  fi
+  _hp=$(printf '%04X' "$PORT")
+  BIND_ADDRS=$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v hp="$_hp" '$4=="0A" {split($2, x, ":"); if (toupper(x[2])==hp) print toupper(x[1])}')
+  [ -n "$BIND_ADDRS" ] && { BIND_TOOL=proc; return 0; }
+  return 1
+}
+is_loopback() {  # ss "127.0.0.1:P"·"[::1]:P", netstat "::1:P", /proc 16진 127.0.0.1(0100007F)·::1
+  case "$1" in
+    "127.0.0.1:$PORT"|"[::1]:$PORT"|"::1:$PORT"|0100007F|00000000000000000000000001000000) return 0 ;;
+  esac
+  return 1
+}
+check_bind() {  # 새로 띄웠든 재사용이든 반드시 — 127.0.0.1·::1 밖에 열렸거나 확인을 못 하면 POD_FAIL
+  listen_addrs || fail "Ollama 포트 $PORT의 열린 주소를 확인할 수 없음 (ss·netstat·/proc/net/tcp 모두 못 봄)"
+  _bad=
+  set -f  # '[::1]:P' 같은 주소가 글로브로 풀리지 않게
+  for _a in $BIND_ADDRS; do is_loopback "$_a" || _bad="$_bad $_a"; done
+  set +f
+  [ -z "$_bad" ] || fail "Ollama 포트 $PORT가 127.0.0.1 밖에도 열려 있음 ($BIND_TOOL:$_bad)"
+  say "POD_BIND tool=$BIND_TOOL addrs=$(printf '%s' "$BIND_ADDRS" | tr '\n' ' ')"
+}
 
 # 0. 하드웨어 (기록용)
 if command -v nvidia-smi >/dev/null 2>&1; then
@@ -63,7 +108,7 @@ fi
 # 1. 디스크 여유
 t=$(now)
 have_model=0
-[ -d "$MODELS_DIR/manifests" ] && find "$MODELS_DIR/manifests" -type f 2>/dev/null | grep -q "$(echo "$MODEL" | sed 's/:.*//')" && have_model=1
+[ -f "$(manifest_path)" ] && have_model=1
 avail_gb=$(df -Pk "$MODELS_DIR" | awk 'NR==2{printf "%d", $4/1048576}')
 say "POD_DISK dir=$MODELS_DIR avail_gb=$avail_gb need_gb=$NEED_GB have_model=$have_model"
 if [ "$have_model" -eq 0 ] && [ "$avail_gb" -lt "$NEED_GB" ]; then
@@ -86,7 +131,8 @@ else
 fi
 step install $(( $(now) - t ))
 
-# 3. 127.0.0.1에만 띄우기 (install.sh가 systemd로 띄운 0.0.0.0 서버가 있으면 그 포트와 겹치지 않게 같은 PORT를 쓰기 전에 확인)
+# 3. 127.0.0.1에만 띄우기. 이미 떠 있는 서버(예: install.sh가 systemd로 띄운 것)는 판이 같으면 재사용하되,
+#    아래 check_bind로 그 포트가 127.0.0.1·::1에만 열렸는지 똑같이 확인한다 (0.0.0.0이면 멈춤)
 t=$(now)
 if v=$(up); then
   say "POD_INFO 이미 떠 있음: $v"
@@ -100,16 +146,14 @@ else
     sleep 0.5
   done
 fi
-# 밖(0.0.0.0·다른 주소)에 열린 Ollama 포트가 없는지 (ss·netstat 중 있는 것으로)
-if command -v ss >/dev/null 2>&1; then
-  ss -ltn 2>/dev/null | awk '{print $4}' | grep -E ":$PORT\$" | grep -vqE '^(127\.0\.0\.1|\[::1\]):' && fail "Ollama 포트 $PORT가 127.0.0.1 밖에도 열려 있음"
-fi
+# 밖(0.0.0.0·다른 주소)에 열린 Ollama 포트가 없는지 — 재사용·새로 띄움 모두
+check_bind
 step startup $(( $(now) - t ))
 
 # 4. 모델 받기·다이제스트 확인
 t=$(now)
 OLLAMA_HOST="127.0.0.1:$PORT" ollama pull "$MODEL" >"$LOG/pull.log" 2>&1 || { tail -n 5 "$LOG/pull.log"; fail "모델 받기 실패: $MODEL"; }
-dig=$(digest_of)
+dig=$(digest_of) || fail "받은 모델의 다이제스트를 읽다 실패함 (/api/tags·ollama list): $MODEL"
 [ -n "$dig" ] || fail "받은 모델의 다이제스트를 못 읽음: $MODEL"
 if [ -n "$EXPECT_DIGEST" ]; then
   case "$EXPECT_DIGEST" in "$dig"*) ;; *) fail "다이제스트 $dig ≠ W49 기록 $EXPECT_DIGEST — 같은 모델이 아니다" ;; esac

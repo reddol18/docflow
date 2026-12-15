@@ -307,9 +307,14 @@ function Assert-PodTarget([string]$Target, [int]$Port) {
     if ($Port -lt 1 -or $Port -gt 65535) { throw "파드 SSH 포트가 이상합니다: $Port" }
 }
 
-function Get-PodSshOpts([string]$KnownHosts) {
+function Get-PodSshOpts([string]$KnownHosts, [switch]$Tunnel) {
+    # 파드 쪽으로 에이전트·X11을 넘기지 않는다(ForwardAgent=no·ForwardX11=no — 사용자 ~/.ssh/config에 켜 있어도 덮음).
+    # 터널이 아닌 호출은 설정 파일의 포워딩도 지운다(ClearAllForwardings=yes). 터널은 그 옵션이 명령줄 -L까지 지우므로 넣지 않는다
     if (-not $KnownHosts) { throw "-KnownHosts(이번 실행용 known_hosts 파일 경로)가 필요합니다" }
-    return $RemoteSshOpts + @("-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=$KnownHosts", "-o", "LogLevel=ERROR")
+    $o = $RemoteSshOpts + @("-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=$KnownHosts", "-o", "LogLevel=ERROR",
+                            "-o", "ForwardAgent=no", "-o", "ForwardX11=no")
+    if (-not $Tunnel) { $o += @("-o", "ClearAllForwardings=yes") }
+    return $o
 }
 
 function Invoke-Pod {
@@ -354,7 +359,7 @@ function Start-PodTunnel {
     if (-not $RemoteSshExe -or -not $RemoteSshExe[0]) { throw "ssh.exe를 찾지 못했습니다 (Windows OpenSSH 클라이언트가 PATH에 있어야 함)" }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $RemoteSshExe[0]
-    $a = @($RemoteSshExe | Select-Object -Skip 1) + (Get-PodSshOpts $KnownHosts) + @("-o", "ExitOnForwardFailure=yes", "-N",
+    $a = @($RemoteSshExe | Select-Object -Skip 1) + (Get-PodSshOpts $KnownHosts -Tunnel) + @("-o", "ExitOnForwardFailure=yes", "-N",
         "-L", "127.0.0.1:${LocalPort}:127.0.0.1:${RemotePort}", "-p", "$Port", $Target)
     $psi.Arguments = ($a | ForEach-Object { ConvertTo-RemoteArg $_ }) -join " "
     $psi.UseShellExecute = $false
