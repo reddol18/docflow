@@ -17,7 +17,16 @@ EXPECT_DIGEST="${EXPECT_DIGEST-19e422b0231392335cfc49cfd172de7034bb1aeabb08aa307
 PORT="${PORT:-11434}"
 NEED_GB="${NEED_GB:-25}"         # 모델 약 18.6GB + 여유
 KEEP_ALIVE="${KEEP_ALIVE:-3h}"   # 채점 내내 GPU에 둔다 (파드를 끄면 사라짐)
-if [ -d /workspace ]; then MODELS_DIR="${MODELS_DIR:-/workspace/ollama-models}"; else MODELS_DIR="${MODELS_DIR:-$HOME/.ollama/models}"; fi
+# 모델 폴더: /workspace(볼륨)와 컨테이너 디스크($HOME) 중 여유가 큰 쪽 — 2026-12-15 파드는 볼륨 20GB(여유 18)·컨테이너 40GB라
+# /workspace 고정이면 모자랐다. 이미 모델이 든 쪽이 있으면 그쪽을 쓴다
+if [ -z "${MODELS_DIR:-}" ]; then
+  _free() { mkdir -p "$1" 2>/dev/null; df -Pk "$1" 2>/dev/null | awk 'NR==2{printf "%d", $4/1048576}'; }
+  _c1=/workspace/ollama-models; _c2="$HOME/.ollama/models"
+  if [ -d "$_c1/manifests" ]; then MODELS_DIR=$_c1
+  elif [ -d "$_c2/manifests" ]; then MODELS_DIR=$_c2
+  elif [ -d /workspace ] && [ "$(_free $_c1)" -ge "$(_free $_c2)" ]; then MODELS_DIR=$_c1
+  else MODELS_DIR=$_c2; fi
+fi
 BASE="http://127.0.0.1:$PORT"
 LOG=/tmp/pod_setup
 mkdir -p "$LOG" "$MODELS_DIR"
