@@ -7,7 +7,10 @@
   faithfulness       Ragas 근거 충실도 — 답의 진술 중 넘긴 문서로 뒷받침되는 비율
   answer_relevancy   Ragas 질문 적합도 — 답에서 지은 질문 3개와 원래 질문의 임베딩 코사인 평균(회피 답이면 0).
                      임베딩은 text-embedding-3-small(OpenAI, 질문·지은 질문만 보냄 — 합성 글, 1회 약 $0.0001).
-                     --embed-base-url로 OpenAI 호환 로컬 임베딩(폐쇄망)으로 바꿀 수 있다
+                     --embed-base-url로 OpenAI 호환 로컬 임베딩(폐쇄망)으로 바꿀 수 있다.
+                     항목 이름 대조 (ko-4, https://github.com/reddol18/docflow/issues/195 결정 2): 지시문 파일에 relevancy_items가
+                     있으면, 질문이 묻는 항목(질의 종류 또는 질문 끝 구절)과 심판이 지은 질문들이 묻는 항목이 하나도 겹치지 않을 때
+                     바닥(0.3)을 넘었어도 F. 점수는 그대로 두고 checks.answer_relevancy_items에 대조 내용을 남긴다
   context_precision  Ragas 문맥 정밀도(참고 답 기준) — 가져온 5건의 쓸모 판정으로 낸 평균 정밀도
   context_recall     Ragas 문맥 재현율 — 참고 답 진술 중 가져온 문서에서 확인되는 비율
   citation_accuracy  직접: 답의 근거 표시마다 (가져온 문서인가) ∧ (심판이 그 문서가 해당 내용을 뒷받침한다고 봄) 비율.
@@ -20,6 +23,8 @@
       ragas_examples(선택)가 있으면 그 Ragas 지시문의 예시(few-shot)도 바꾼다 (Ragas 입력·출력 모델로 검사).
 --metrics: 고친 지표만 재채점할 때 (예: faithfulness,answer_relevancy). refusal은 늘 함께 채점하고, 고르지 않은 지표는 N.
 --trace: 심판 응답(Ragas 진술·판정·지은 질문, 인용 판정)을 질의별로 결과에 남긴다 — 사람과 어긋난 원인을 나눠 보려고 (#157).
+         금지 진술(질문 대상을 붙인 진술·인용 진술) 세기는 eval/answer/judge_trace_check.py (#195).
+--max-calls: 심판 요청 수 상한(재시도 포함, 기본 질의 수 × 30). 닿으면 그 요청을 보내지 않고 그때까지를 저장하고 멈춘다 (PR 193 보안 리뷰).
 심판이 OpenAI로 새지 않게: OPENAI_API_KEY·OPENAI_BASE_URL을 프로세스 환경에서 뺀 뒤 Ragas를 부르고, 심판 클라이언트는 심판 주소에만,
       임베딩 클라이언트는 /embeddings에만 요청을 보내게 httpx 훅에서 막는다(어기면 멈춤). Ragas 사용 통계 전송은 끈다(RAGAS_DO_NOT_TRACK).
 결과: <답변 폴더>/judge/<label>.json — 질의별 점수·P/F/N·이유·초, 지표별 평균·통과율, 심판 모델(응답 이름·Ollama 다이제스트),
@@ -133,7 +138,61 @@ def load_prompts(path=PROMPTS):
         isinstance(v, list) and v and all(isinstance(e, dict) and set(e) == {"input", "output"} for e in v)))
     if bad:
         raise SystemExit(f"ragas_examples 키·형식이 틀렸다 (키는 ragas와 같고, 값은 input·output 목록): {bad}")
+    check_relevancy_items(p.get("relevancy_items"))
     return p, hashlib.sha256(raw).hexdigest()
+
+
+def check_relevancy_items(cfg):
+    """relevancy_items(선택, ko-4부터) 형식: items {항목: [같은 말, …]}, by_type {질의 종류: [항목, …]} — 어기면 멈춤"""
+    if cfg is None:
+        return
+    ok = isinstance(cfg, dict)
+    items = cfg.get("items") if ok else None
+    ok = ok and isinstance(items, dict) and bool(items) and all(
+        isinstance(k, str) and isinstance(v, list) and v and all(isinstance(w, str) and w.strip() for w in v)
+        for k, v in items.items())
+    by_type = (cfg.get("by_type") or {}) if ok else None
+    ok = ok and isinstance(by_type, dict) and all(isinstance(v, list) and set(v) <= set(items) for v in by_type.values())
+    if not ok:
+        raise SystemExit("relevancy_items 형식이 틀렸다: items {항목: [같은 말…]}, by_type {질의 종류: [items에 있는 항목…]}")
+
+
+PAREN_RE = re.compile(r"\([^()]*\)")
+
+
+def focus_items(text, items):
+    """질문이 묻는 항목 이름 집합: 괄호 안('(대표 …)'·'(주소)')을 빼고, 마지막 '의 ' 뒤 구절(질문 끝 — 묻는 것)에서
+    items {항목: [같은 말…]}의 말이 든 항목. '의 '가 없으면 질문 전체"""
+    tail = PAREN_RE.sub(" ", text or "").rsplit("의 ", 1)[-1]
+    return {name for name, words in items.items() if any(w in tail for w in words)}
+
+
+def asked_items(row, cfg):
+    """원래 질문이 묻는 항목: 질의 종류가 by_type에 있으면 그 목록(빈 목록 = 대조하지 않음), 없으면 질문 끝 구절에서"""
+    by_type = cfg.get("by_type") or {}
+    if row.get("type") in by_type:
+        return set(by_type[row["type"]])
+    return focus_items(row.get("question"), cfg["items"])
+
+
+def generated_questions(trace_list):
+    """적합도 심판 응답(traced()가 모은 것)에서 지은 질문들"""
+    return [e["value"]["question"] for e in trace_list or []
+            if isinstance(e.get("value"), dict) and isinstance(e["value"].get("question"), str)]
+
+
+def relevancy_items_check(row, generated, cfg):
+    """항목 이름 대조 → None(대조하지 않음: 설정 없음·묻는 항목을 못 찾음) 또는
+    {asked, generated(지은 질문마다 항목), match}. match: 항목을 알아본 지은 질문 중 하나라도 묻는 항목과 겹치면 True,
+    하나도 안 겹치면 False(→ F), 지은 질문에서 항목을 하나도 못 알아보면 None(바닥 판정 그대로)"""
+    if not cfg:
+        return None
+    asked = asked_items(row, cfg)
+    if not asked:
+        return None
+    gen = [sorted(focus_items(q, cfg["items"])) for q in generated]
+    known = [set(g) for g in gen if g]
+    return {"asked": sorted(asked), "generated": gen, "match": any(asked & g for g in known) if known else None}
 
 
 def apply_prompts(metrics, prompts):
@@ -214,6 +273,11 @@ def summarize(rows, thresholds):
     ans = [r for r in rows if r["answerable"] and r["scores"].get("refusal") is not None]
     out["refusal"]["dont_know_rate_unanswerable"] = round(sum(r["scores"]["refusal"] for r in un) / len(un), 3) if un else None
     out["refusal"]["refusal_rate_answerable"] = round(sum(r["scores"]["refusal"] for r in ans) / len(ans), 3) if ans else None
+    items = [(r.get("checks") or {}).get("answer_relevancy_items") for r in rows]
+    if any(items):  # 항목 이름 대조를 한 결과만 (ko-4)
+        out["answer_relevancy"]["item_check"] = {"checked": sum(1 for c in items if c),
+                                                 "mismatch": sum(1 for c in items if c and c["match"] is False),
+                                                 "flipped_to_F": sum(1 for c in items if c and c.get("flipped"))}
     return out
 
 
@@ -331,12 +395,14 @@ async def judge_row(row, metrics, llm, prompts, models, only=None, tracing=False
     tracing이면 지표별 심판 응답(llm이 traced()로 감싼 것일 때)을 trace에 남긴다"""
     only = set(METRICS) if only is None else only
     t0 = time.time()
-    scores, reasons, errors, trace = {}, {}, {}, {}
+    scores, reasons, errors, trace, checks = {}, {}, {}, {}, {}
     ctx = [c["context"] for c in row["retrieved"]]
     keys = [c["key"] for c in row["retrieved"]]
+    item_cfg = prompts.get("relevancy_items")
 
-    async def run(name, coro):
-        token = TRACE.set(trace.setdefault(name, [])) if tracing else None
+    async def run(name, coro, capture=False):
+        # capture: --trace가 아니어도 이 지표의 심판 응답을 모은다 (적합도 항목 이름 대조에 지은 질문이 필요)
+        token = TRACE.set(trace.setdefault(name, [])) if (tracing or capture) else None
         try:
             return await coro
         except Exception as e:  # noqa: BLE001 — 심판 응답이 형식에 안 맞는 등. 그 지표만 해당 없음으로
@@ -366,8 +432,13 @@ async def judge_row(row, metrics, llm, prompts, models, only=None, tracing=False
             if m == "faithfulness" and refused:
                 scores[m] = None  # 답을 피한 답 — 진술이 없어 NaN이 되거나 '없다'를 판정하게 된다 (사람 표도 N)
                 continue
-            r = await run(m, metrics[m].ascore(**args[m]))
+            capture = m == "answer_relevancy" and bool(item_cfg)
+            r = await run(m, metrics[m].ascore(**args[m]), capture)
             scores[m] = None if r is None or is_nan(r.value) else round(float(r.value), 4)
+            if capture and scores[m] is not None:
+                c = relevancy_items_check(row, generated_questions(trace.get(m)), item_cfg)
+                if c is not None:
+                    checks["answer_relevancy_items"] = c
         if "citation_accuracy" in only:
             supported = {}
             for c in dict.fromkeys(row.get("cited") or []):
@@ -385,7 +456,12 @@ async def judge_row(row, metrics, llm, prompts, models, only=None, tracing=False
                                            else citation_value(row.get("cited") or [], keys, supported, refused))
     th = prompts["thresholds"]
     binary = {m: binarize(m, scores.get(m), th, row["answerable"], refused) for m in METRICS}
+    if (checks.get("answer_relevancy_items") or {}).get("match") is False and binary["answer_relevancy"] == "P":
+        binary["answer_relevancy"] = "F"  # 바닥은 넘었지만 지은 질문이 다른 항목을 묻는다 (#195 결정 2)
+        checks["answer_relevancy_items"]["flipped"] = True
     out = {"scores": scores, "binary": binary, "reasons": reasons, "errors": errors, "seconds": round(time.time() - t0, 1)}
+    if checks:
+        out["checks"] = checks
     if tracing:
         out["trace"] = {k: v for k, v in trace.items() if v}
     return out
@@ -427,7 +503,7 @@ def build(a, prompts):
     os.environ.pop("OPENAI_BASE_URL", None)
     judge_key = take_env("DOCFLOW_JUDGE_API_KEY") or "none"
     base = check_base_url(a.base_url)
-    jm = Meter(base, ("/chat/completions",))
+    jm = Meter(base, ("/chat/completions",), getattr(a, "max_calls", None) or None)
     jclient = AsyncOpenAI(api_key=judge_key, base_url=base, timeout=a.timeout, max_retries=1,
                           http_client=httpx.AsyncClient(timeout=a.timeout, event_hooks={"request": [jm.on_request],
                                                                                          "response": [jm.on_response]}))
@@ -435,8 +511,7 @@ def build(a, prompts):
     if a.system_prompt:
         kwargs["system_prompt"] = a.system_prompt
     llm = llm_factory(a.model, provider="openai", client=jclient, **kwargs)
-    if getattr(a, "trace", False):
-        traced(llm)
+    traced(llm)  # 늘 감싼다: TRACE를 켠 지표(--trace 또는 적합도 항목 이름 대조)만 응답을 모은다
 
     ebase = check_base_url(a.embed_base_url, "--embed-base-url")
     if ebase == OPENAI_BASE and not openai_key:
@@ -504,9 +579,12 @@ def main(argv=None):
                     help="쉼표로 채점할 지표만 (예: faithfulness,answer_relevancy — refusal은 늘 함께). 빈 값이면 전부")
     ap.add_argument("--trace", action="store_true", help="질의별 심판 응답(진술·판정·지은 질문·인용 판정)을 결과에 남긴다")
     ap.add_argument("--issue", type=int, default=21, help="결과에 남길 이슈 번호 (재측정은 157)")
+    ap.add_argument("--max-calls", type=int, default=0, help="심판 요청 수 상한 (재시도 포함). 0이면 질의 수 × 30")
     a = ap.parse_args(argv)
     if not all(c.isalnum() or c in "._-" for c in a.label):
         raise SystemExit("--label은 영문·숫자·_.-만")
+    if a.max_calls < 0:
+        raise SystemExit("--max-calls는 0(자동) 이상")
     only = parse_metrics(a.metrics)
     prompts, p_hash = load_prompts(a.prompts)
     ans = json.loads(Path(a.answers).read_text(encoding="utf-8"))
@@ -516,6 +594,7 @@ def main(argv=None):
     if not all(c["key"].startswith("SYNTH") for r in rows for c in r["retrieved"]):
         raise SystemExit("합성 철이 아닌 문서가 들었다 — 심판·임베딩에는 합성 답변만 보낸다")
     p = out_path(a.answers, a.label, a.out)
+    a.max_calls = a.max_calls or 30 * len(rows)
     llm, metrics, models, jm, em, base, ebase = build(a, prompts)
     import ragas  # noqa: PLC0415
     digest = ollama_digest(base, a.model)  # 시작할 때 (마감·끊김 뒤에는 못 읽을 수 있다)
@@ -532,7 +611,8 @@ def main(argv=None):
         res = {"label": a.label, "issue": f"https://github.com/reddol18/docflow/issues/{a.issue}",
                "answers_file": Path(a.answers).name, "trace": a.trace,
                "answers_label": ans.get("label"), "answer_model": sorted({r.get("model") for r in rows if r.get("model")}),
-               "complete": done, "judged": len(out), "planned": len(rows),
+               "complete": done, "judged": len(out), "planned": len(rows), "max_calls": a.max_calls,
+               "relevancy_item_check": bool(prompts.get("relevancy_items")),
                "metrics_judged": [m for m in METRICS if m in only],
                "judge": {"base_url": base, "model": a.model, "response_models": jm.dump()["models"],
                          "ollama_digest": digest, "system_prompt": a.system_prompt or None,
@@ -548,7 +628,10 @@ def main(argv=None):
         os.replace(tmp, p)
         holder["res"] = res
 
-    out = asyncio.run(run_all(rows, metrics, llm, prompts, models, deadline, save, only, a.trace))
+    try:
+        out = asyncio.run(run_all(rows, metrics, llm, prompts, models, deadline, save, only, a.trace))
+    except CallCap as e:
+        raise SystemExit(f"{e} — 끝낸 질의까지는 저장됨: {p}") from None
     if jm.leaks or em.leaks:  # 어디서 삼켜졌든 막은 요청이 있었으면 실패로 끝낸다
         raise SystemExit(f"허용 밖 요청을 막았다: {(jm.leaks + em.leaks)[:3]}")
     if not out:

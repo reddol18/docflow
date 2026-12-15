@@ -33,6 +33,12 @@ def main() -> int:
     script = base64.b64decode(m.group(2)).decode("utf-8") if m else None
     with (out / "calls.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps({"argv": argv, "script": script, "pidfile": m.group(3) if m else None}, ensure_ascii=False) + "\n")
+    if not m and any(a.startswith("UserKnownHostsFile=") for a in argv):  # 런파드 파드 (Invoke-Pod·Start-PodTunnel, #195)
+        if "-N" in argv:  # 터널: 인자만 남기고 끝
+            return int(os.environ.get("FAKE_SSH_EXIT", "0"))
+        (out / "stdin.bin").write_bytes(b"" if "-n" in argv else sys.stdin.buffer.read())
+        sys.stdout.buffer.write("POD_STEP install 3\nPOD_READY ollama=0.40.16\n".encode("utf-8"))
+        return int(os.environ.get("FAKE_SSH_EXIT", "0"))
     if not m:  # scp
         return int(os.environ.get("FAKE_SSH_EXIT", "0"))
     (out / "boot.txt").write_bytes(base64.b64decode(m.group(1)))

@@ -70,6 +70,14 @@ def test_parse_verdict(pw, text, want):
     assert pw.parse_verdict(text)[0] == want
 
 
+def test_parse_verdict_comparison(pw):
+    """pw-3: 판정 전 항목별 비교(comparison)를 함께 읽는다 — 없으면 None, 글이 아니면 JSON 글로"""
+    w, r, c = pw.parse_verdict('{"comparison": "① 값 같음 ④ 같음", "reason": "r", "winner": "tie"}')
+    assert (w, r, c) == ("tie", "r", "① 값 같음 ④ 같음")
+    assert pw.parse_verdict('{"winner": "A"}')[2] is None
+    assert pw.parse_verdict('{"comparison": {"값": "A만 맞음"}, "winner": "A"}')[2] == '{"값": "A만 맞음"}'
+
+
 @pytest.mark.parametrize("text", ["", "그냥 A", '{"winner": "C"}', "[1, 2]"])
 def test_parse_verdict_bad(pw, text):
     with pytest.raises(ValueError):
@@ -137,7 +145,10 @@ def test_judge_row_both_orders(pw):
     good = FakeClient(lambda first: json.dumps({"winner": "A" if "좋은" in first else "B", "reason": "r"}))
     r = asyncio.run(pw.judge_row(good, "m", p, ra, rb, 100))
     assert (r["result"], r["consistent"], len(good.calls)) == ("a", True, 2)
-    assert good.calls[0]["temperature"] == 0 and good.calls[0]["response_format"] == {"type": "json_object"}
+    fmt = good.calls[0]["response_format"]  # pw-3: 세 칸 스키마 (winner 빠뜨림 막기, #195)
+    assert good.calls[0]["temperature"] == 0 and fmt["type"] == "json_schema"
+    s = fmt["json_schema"]["schema"]
+    assert s["required"] == ["comparison", "reason", "winner"] and s["properties"]["winner"]["enum"] == ["A", "B", "tie"]
     biased = FakeClient(lambda first: '{"winner": "A", "reason": "첫 자리"}')
     r = asyncio.run(pw.judge_row(biased, "m", p, ra, rb, 100))
     assert (r["result"], r["consistent"]) == ("tie", False)
@@ -160,10 +171,31 @@ def test_judge_row_leak_stops(pw):
         asyncio.run(pw.judge_row(Leaky(None), "m", p, row("a1", "x"), row("a1", "y"), 100))
 
 
-def test_rule_tie_both_refused(pw):
-    """pw-2 (#158): 두 답이 모두 '모른다'면 심판 호출 0으로 규칙 비김, 하나라도 아니거나 판정이 없으면 심판에 보낸다"""
+def test_pw3_prompt_and_comparison_kept(pw):
+    """pw-3 (#195 결정 3): 판정 전 항목별 비교를 먼저(출력 JSON 첫 칸), 인용 형식 규칙([철/문서]을 지킨 쪽, 문서번호만은 근거 아님).
+    두 순서의 비교를 결과에 남기고 요약에 비교를 쓴 판정 수. 두 순서가 다르면 무승부(inconsistent)는 그대로"""
     p, _ = pw.load_prompts()
-    assert p["version"] == "pw-2" and "같은 내용" in p["instruction"]
+    ins = p["instruction"]
+    assert p["version"] == "pw-3" and "같은 내용" in ins and "A인지 B인지" in ins
+    assert ins.index('"comparison"') < ins.index('"reason"') < ins.index('"winner"')
+    assert "[철/문서]" in ins and "문서번호(예: '지경 56120-1910')" in ins and "근거 표시가 아니다" in ins
+    assert "한쪽만 형식을 지켰으면 같은 내용이 아니다" in ins
+    ra, rb = row("a1", "값 1 [S1/S1-1]"), row("a1", "값 1 (문서번호 지경 56120-1910)")
+    c = FakeClient(lambda first: json.dumps({"comparison": "③ " + ("A만 형식" if "[S1" in first else "B만 형식"),
+                                             "reason": "r", "winner": "A" if "[S1" in first else "B"}, ensure_ascii=False))
+    r = asyncio.run(pw.judge_row(c, "m", p, ra, rb, 100))
+    assert (r["result"], r["consistent"]) == ("a", True)
+    assert r["orders"]["ab"]["comparison"] == "③ A만 형식" and r["orders"]["ba"]["comparison"] == "③ B만 형식"
+    flip = FakeClient(lambda first: '{"comparison": "x", "winner": "A"}')  # 순서 따라 바뀜 → 무승부
+    r2 = asyncio.run(pw.judge_row(flip, "m", p, ra, rb, 100))
+    s = pw.summarize([r, r2])
+    assert (s["a_wins"], s["ties"], s["inconsistent"], s["with_comparison"]) == (1, 1, 1, 4)
+
+
+def test_rule_tie_both_refused(pw):
+    """pw-2 (#158)부터: 두 답이 모두 '모른다'면 심판 호출 0으로 규칙 비김, 하나라도 아니거나 판정이 없으면 심판에 보낸다"""
+    p, _ = pw.load_prompts()
+    assert "같은 내용" in p["instruction"]
     c = FakeClient(lambda first: '{"winner": "A"}')
     ra, rb = row("a1", "없다.", answerable=False), row("a1", "목록에 없습니다.", answerable=False)
     r = asyncio.run(pw.judge_row(c, "m", p, ra, rb, 100, (True, True)))
@@ -320,11 +352,11 @@ def test_totals_latency(ga):
 
 # ---------- answer_gate ----------
 
-def summary(faith, rel, dk, ref_ans, errors=0, n_f=18, n_r=32):
+def summary(faith, rel, dk, ref_ans, errors=0, n_f=18, n_r=32, cite=0.9, n_c=18):
     def m(p, n, err=0):
         return {"n": n, "pass_rate": p, "mean": p, "errors": err, "threshold": 1.0}
     out = {"faithfulness": m(faith, n_f, errors), "answer_relevancy": m(rel, n_r), "context_precision": m(0.6, 32),
-           "context_recall": m(0.5, 32), "citation_accuracy": m(None, 0), "refusal": m(1.0, 10)}
+           "context_recall": m(0.5, 32), "citation_accuracy": m(cite, n_c), "refusal": m(1.0, 10)}
     out["refusal"].update(dont_know_rate_unanswerable=dk, refusal_rate_answerable=ref_ans)
     return out
 
@@ -334,7 +366,8 @@ def write_cand(d, name, model, s, prompt="current", latency=True, judge_model="j
     ans = {"label": name, "chat_model": model, "answer_prompt": prompt, "queries_sha256": "h", "priced": priced,
            "rows": [{"id": i, "usd": usd, **({"latency_ms": 1000 * (k + 1)} if latency else {})} for k, i in enumerate(ids)]}
     jdg = {"answers_file": f"{name}.json", "complete": True, "judged": 2, "planned": 2,
-           "metrics_judged": ["faithfulness", "answer_relevancy", "context_precision", "context_recall", "refusal"],
+           "metrics_judged": ["faithfulness", "answer_relevancy", "context_precision", "context_recall", "citation_accuracy",
+                              "refusal"],
            "judge": {"model": judge_model, "ollama_digest": "dg"}, "prompts": {"version": "ko-2", "sha256": "s"},
            "summary": s, "rows": [{"id": i} for i in ids]}
     (d / f"{name}.json").write_text(json.dumps(ans, ensure_ascii=False), encoding="utf-8")
@@ -355,7 +388,8 @@ def write_pair(d, a, b, wa, wb, ties, errors=0, qsha="h"):
 
 
 CRIT = {"answer": {"baseline": {"model": "gpt-4o-mini", "prompt": "current"}, "faithfulness_pass_drop_pp_max": None,
-                   "answer_relevancy_pass_drop_pp_max": None, "dont_know_drop_pp_max": None,
+                   "answer_relevancy_pass_drop_pp_max": None, "citation_accuracy_pass_drop_pp_max": None,
+                   "dont_know_drop_pp_max": None,
                    "refusal_answerable_rise_pp_max": None, "win_rate_min": None, "judge_error_max": None}}
 
 
@@ -367,6 +401,30 @@ def test_answer_gate_criteria_file_matches_keys(agate):
     c = yaml.safe_load((ROOT / "eval" / "promptfoo" / "criteria.yaml").read_text(encoding="utf-8"))["answer"]
     assert set(c) == set(CRIT["answer"])  # 판정 함수가 읽는 이름과 설정 파일이 같다
     assert c["baseline"] == {"model": "gpt-4o-mini", "prompt": "current"}
+    assert c["citation_accuracy_pass_drop_pp_max"] == 10.0  # #195 결정 4 (2026-12-15)
+    assert set(agate.CRIT_METRIC) <= set(c)  # 기준값 이름은 모두 설정 파일에 있다
+
+
+def test_answer_gate_citation_accuracy(agate, tmp_path):
+    """#195 결정 4: 인용 정확도 통과율도 다른 심판 지표처럼 기준 대비 하락 %p로 본다 — 표에 나오고, 채점 안 한 후보는 입력 문제"""
+    base = write_cand(tmp_path, "base", "gpt-4o-mini", summary(0.8, 0.9, 1.0, 0.4, cite=0.9))
+    cand = write_cand(tmp_path, "cand", "gpt-4.1-mini", summary(0.8, 0.9, 1.0, 0.4, cite=0.8))
+    code, md, _ = agate.run([base, cand], [], crit(citation_accuracy_pass_drop_pp_max=10.0))
+    assert code == 0 and "인용 정확도" in md.splitlines()[0] and "80.0% (18건" in md  # 90% → 80% = 10%p, 경계 통과
+    bad = write_cand(tmp_path, "cand", "gpt-4.1-mini", summary(0.8, 0.9, 1.0, 0.4, cite=0.7))
+    code, md, _ = agate.run([base, bad], [], crit(citation_accuracy_pass_drop_pp_max=10.0))
+    assert code == 1 and "인용 정확도 통과율 90.0% → 70.0% (-10.0%p 초과)" in md
+    none = write_cand(tmp_path, "cand", "gpt-4.1-mini", summary(0.8, 0.9, 1.0, 0.4, cite=None, n_c=0))
+    code, md, _ = agate.run([base, none], [], crit(citation_accuracy_pass_drop_pp_max=10.0))
+    assert code == 1 and "인용 정확도 통과율 값 없음" in md
+    j = json.loads(Path(bad[1]).read_text(encoding="utf-8"))
+    Path(bad[1]).write_text(json.dumps({**j, "metrics_judged": ["faithfulness", "answer_relevancy", "refusal"]}), encoding="utf-8")
+    with pytest.raises(agate.InputError, match="citation_accuracy"):
+        agate.run([base, bad], [], crit(citation_accuracy_pass_drop_pp_max=10.0))
+    errs = summary(0.8, 0.9, 1.0, 0.4)
+    errs["citation_accuracy"]["errors"] = 1  # 인용 판정 오류도 심판 오류로 센다
+    cand2 = write_cand(tmp_path, "cand", "gpt-4.1-mini", errs)
+    assert "심판 오류 1건" in agate.run([base, cand2], [], crit(judge_error_max=0))[1]
 
 
 def test_answer_gate_verdicts(agate, tmp_path):
@@ -582,6 +640,23 @@ def test_pairwise_sheet_main_and_agreement(psheet, pagr, tmp_path):
         pagr.evaluate(pagr.read_human(filled), key, pw, tie_rule="x")
     with pytest.raises(ValueError, match="열쇠"):
         pagr.evaluate(pagr.read_human(filled), {**key, "pairwise_label": "other"}, pw)
+    # --rejudge (#195): 같은 두 답변을 pw-3으로 다시 판정한 결과 — label이 달라도 답변 파일·질의 세트가 같으면 같은 표로 잰다
+    pw3 = {**pw, "label": "pw3_rejudge", "prompts": {"version": "pw-3", "sha256": "t" * 64}}
+    with pytest.raises(ValueError, match="--rejudge"):
+        pagr.evaluate(pagr.read_human(filled), key, pw3)
+    assert pagr.evaluate(pagr.read_human(filled), key, pw3, tie_rule="category", rejudge=True)["agreement"] == 1.0
+    with pytest.raises(ValueError, match="두 답변 파일"):
+        pagr.evaluate(pagr.read_human(filled), key, {**pw3, "b": {**pw3["b"], "file": "other.json"}}, rejudge=True)
+    sheet_ids = set(key["position_a_is"])
+    part = {**pw3, "rows": [r for r in pw3["rows"] if r["id"] != sorted(sheet_ids)[0]]}
+    with pytest.raises(ValueError, match="쌍별 결과에 없는"):
+        pagr.evaluate(pagr.read_human(filled), key, part, rejudge=True)
+    p3 = tmp_path / "pw3.json"
+    p3.write_text(json.dumps(pw3, ensure_ascii=False), encoding="utf-8")
+    assert pagr.main(["--human", str(filled), "--key", str(keyp), "--pairwise", str(p3), "--out", str(out),
+                      "--human-ties", "category", "--rejudge"]) == 0
+    o = json.loads(out.read_text(encoding="utf-8"))
+    assert o["rejudge"] is True and o["sheet_pairwise_label"] == "base_vs_cand" and o["pairwise_label"] == "pw3_rejudge"
 
 
 def test_pairwise_agreement_rules(pagr):

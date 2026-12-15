@@ -295,6 +295,84 @@ function Copy-ToMac {
     Invoke-Scp $a $TimeoutSec "$($Path -join ', ') → ${Mac}:$Destination" $FailMessage -AllowFail:$AllowFail
 }
 
+# ---- 런파드 파드 (Linux, 심판 측정용 — https://github.com/reddol18/docflow/issues/195) ----
+# ssh를 띄우는 곳은 여전히 이 파일 하나다 (tests/test_remote_helper.py). 파드는 맥과 달리 매번 새 호스트 키라
+# StrictHostKeyChecking=accept-new + 실행마다 따로 둔 known_hosts 파일(-KnownHosts)을 쓴다 — 사용자 ~/.ssh/known_hosts를 건드리지 않는다.
+# 명령은 파드 로그인 셸(bash)이 읽는 한 줄이다. 스크립트 본문은 -Stdin으로 넘겨 파일로 쓰고(cat > …) 따로 돌린다.
+
+function Assert-PodTarget([string]$Target, [int]$Port) {
+    if (-not $Target -or $Target.StartsWith("-") -or $Target -match '\s' -or $Target -notmatch '^[A-Za-z0-9._-]+@[A-Za-z0-9.:-]+$') {
+        throw "파드 주소가 이상합니다: '$Target' (user@host 꼴)"
+    }
+    if ($Port -lt 1 -or $Port -gt 65535) { throw "파드 SSH 포트가 이상합니다: $Port" }
+}
+
+function Get-PodSshOpts([string]$KnownHosts, [switch]$Tunnel) {
+    # 파드 쪽으로 에이전트·X11을 넘기지 않는다(ForwardAgent=no·ForwardX11=no — 사용자 ~/.ssh/config에 켜 있어도 덮음).
+    # 터널이 아닌 호출은 설정 파일의 포워딩도 지운다(ClearAllForwardings=yes). 터널은 그 옵션이 명령줄 -L까지 지우므로 넣지 않는다
+    if (-not $KnownHosts) { throw "-KnownHosts(이번 실행용 known_hosts 파일 경로)가 필요합니다" }
+    $o = $RemoteSshOpts + @("-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=$KnownHosts", "-o", "LogLevel=ERROR",
+                            "-o", "ForwardAgent=no", "-o", "ForwardX11=no")
+    if (-not $Tunnel) { $o += @("-o", "ClearAllForwardings=yes") }
+    return $o
+}
+
+function Invoke-Pod {
+    <# 파드에서 명령 한 줄을 돌린다. -Stdin은 문자열(UTF-8, BOM 없음) 또는 byte[]. 시간 제한을 넘으면 ssh를 끊고 throw
+       (파드 쪽 작업은 계속 돌 수 있다 — 파드를 끄면 함께 멈춘다) #>
+    param(
+        [Parameter(Mandatory)][string]$Target,
+        [Parameter(Mandatory)][int]$Port,
+        [Parameter(Mandatory)][string]$Command,
+        [Parameter(Mandatory)][string]$KnownHosts,
+        [object]$Stdin,
+        [int]$TimeoutSec = 60,
+        [switch]$Stream,
+        [switch]$AllowFail,
+        [string]$FailMessage
+    )
+    Assert-PodTarget $Target $Port
+    $bytes = $null
+    if ($Stdin -is [byte[]]) { $bytes = $Stdin }
+    elseif ($null -ne $Stdin) { $bytes = [Text.UTF8Encoding]::new($false).GetBytes(([string]$Stdin).Replace("`r", "")) }
+    $n = if ($null -ne $bytes -and $bytes.Length -gt 0) { @() } else { @("-n") }
+    $r = Invoke-RemoteProcess -Exe $RemoteSshExe -Arguments ((Get-PodSshOpts $KnownHosts) + @("-p", "$Port") + $n + @($Target, $Command)) `
+        -StdinBytes $bytes -TimeoutSec $TimeoutSec -Stream:$Stream
+    if ($r.TimedOut) {
+        $global:LASTEXITCODE = 124
+        throw "파드 명령이 시간 제한(${TimeoutSec}초)으로 끊김: $Command — 파드 쪽 작업은 계속 돌 수 있다"
+    }
+    Complete-Remote $r $FailMessage "파드 명령 실패 (종료 코드 $($r.Code)): $Command" -AllowFail:$AllowFail -Stream:$Stream
+}
+
+function Start-PodTunnel {
+    <# ssh -N -L 127.0.0.1:<LocalPort>:127.0.0.1:<RemotePort> 를 띄워 Process를 돌려준다 (끝나면 Stop-PodTunnel).
+       포워딩을 못 열면 ssh가 바로 끝난다(ExitOnForwardFailure) — 부른 쪽이 로컬 포트로 확인한다 #>
+    param(
+        [Parameter(Mandatory)][string]$Target,
+        [Parameter(Mandatory)][int]$Port,
+        [Parameter(Mandatory)][int]$LocalPort,
+        [Parameter(Mandatory)][int]$RemotePort,
+        [Parameter(Mandatory)][string]$KnownHosts
+    )
+    Assert-PodTarget $Target $Port
+    if (-not $RemoteSshExe -or -not $RemoteSshExe[0]) { throw "ssh.exe를 찾지 못했습니다 (Windows OpenSSH 클라이언트가 PATH에 있어야 함)" }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $RemoteSshExe[0]
+    $a = @($RemoteSshExe | Select-Object -Skip 1) + (Get-PodSshOpts $KnownHosts -Tunnel) + @("-o", "ExitOnForwardFailure=yes", "-N",
+        "-L", "127.0.0.1:${LocalPort}:127.0.0.1:${RemotePort}", "-p", "$Port", $Target)
+    $psi.Arguments = ($a | ForEach-Object { ConvertTo-RemoteArg $_ }) -join " "
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    return [Diagnostics.Process]::Start($psi)
+}
+
+function Stop-PodTunnel($Process) {
+    if ($null -eq $Process) { return }
+    try { if (-not $Process.HasExited) { $Process.Kill(); [void]$Process.WaitForExit(5000) } } catch { }
+    try { $Process.Dispose() } catch { }
+}
+
 function Copy-FromMac {
     <# scp 맥 → 이 PC. -Path는 맥 쪽 경로 (홈 기준) #>
     param(

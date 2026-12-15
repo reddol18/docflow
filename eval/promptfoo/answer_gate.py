@@ -6,8 +6,9 @@
       [--criteria criteria.yaml] [--out 폴더]
   답변 = eval/answer/gen_answers.py, 심판 = eval/answer/judge.py (그 답변 파일을 채점한 것), 쌍별 = eval/answer/pairwise.py.
 후보 이름 = (답변 파일 chat_model, 답변 지시문 판 answer_prompt — 옛 파일은 지시문 해시로 찾음). 기준 = criteria.yaml answer.baseline.
-지표 (#21에서 사람과 일치도를 확인한 것만): faithfulness·answer_relevancy 통과율(P/(P+F))·평균, '모른다'(답 없는 질의),
-  답 있는 질의 회피율, 문맥 정밀도·재현율(검색 — 표에만). 인용 정확도는 뺌(https://github.com/reddol18/docflow/issues/157).
+지표 (#21에서 사람과 일치도를 확인한 것만): faithfulness·answer_relevancy·citation_accuracy 통과율(P/(P+F))·평균, '모른다'(답 없는 질의),
+  답 있는 질의 회피율, 문맥 정밀도·재현율(검색 — 표에만). 인용 정확도는 ko-3 재측정(#157)으로 '사용'이 되어 2026-12-03 사용자 결정으로
+  게이트에 넣었다 — 다른 심판 지표와 같은 방식(citation_accuracy_pass_drop_pp_max, https://github.com/reddol18/docflow/issues/195).
 승률: 기준과 후보를 담은 쌍별 결과의 후보 쪽 win_rate (무승부 0.5). 쌍별 결과가 없으면 '-'.
 건당 비용 = 채점한 질의의 답변 호출 비용 평균(검색 임베딩은 후보끼리 같아 뺌, 로컬·원격 GPU 모델은 0 — GPU 시간은 따로),
 지연 = 답변 호출 한 번의 시간(gen_answers latency_ms) 평균·p95. 이 값이 없는 옛 파일은 '-'.
@@ -32,9 +33,10 @@ sys.path.insert(0, str(APP_ROOT))
 import yaml  # noqa: E402
 
 # 기준값 이름 → (지표, 무엇을 보나). pass_drop = 통과율이 떨어진 %p, rise = 늘어난 %p
-VALIDATED = ("faithfulness", "answer_relevancy", "refusal")  # #21 사용 판정, 심판 오류를 세는 지표
+VALIDATED = ("faithfulness", "answer_relevancy", "citation_accuracy", "refusal")  # 사람과 일치도 '사용', 심판 오류를 세는 지표
 SHOWN = ("context_precision", "context_recall")  # 검색 지표 — 판정에 쓰지 않음
 CRIT_METRIC = {"faithfulness_pass_drop_pp_max": "faithfulness", "answer_relevancy_pass_drop_pp_max": "answer_relevancy",
+               "citation_accuracy_pass_drop_pp_max": "citation_accuracy",
                "dont_know_drop_pp_max": "refusal", "refusal_answerable_rise_pp_max": "refusal"}
 
 
@@ -159,6 +161,8 @@ def judge(c, base, crit):
     drop("faithfulness_pass_drop_pp_max", "근거 충실도 통과율", c["m"]["faithfulness"]["pass"], base["m"]["faithfulness"]["pass"])
     drop("answer_relevancy_pass_drop_pp_max", "질문 적합도 통과율", c["m"]["answer_relevancy"]["pass"],
          base["m"]["answer_relevancy"]["pass"])
+    drop("citation_accuracy_pass_drop_pp_max", "인용 정확도 통과율", c["m"]["citation_accuracy"]["pass"],
+         base["m"]["citation_accuracy"]["pass"])
     drop("dont_know_drop_pp_max", "답 없는 질의 '모른다'", c["dont_know"], base["dont_know"])
     lim = crit.get("refusal_answerable_rise_pp_max")
     if lim is not None:
@@ -207,13 +211,14 @@ def _metric(m):
 
 
 def table(cands):
-    head = ["후보", "판", "근거 충실도", "질문 적합도", "'모른다'(답 없음)", "회피(답 있음)", "문맥 정밀도", "문맥 재현율",
+    head = ["후보", "판", "근거 충실도", "질문 적합도", "인용 정확도", "'모른다'(답 없음)", "회피(답 있음)", "문맥 정밀도", "문맥 재현율",
             "기준 대비 승률 (승/무/패)", "심판 오류", "건당 비용", "평균 지연", "p95 지연", "판정"]
     body = []
     for c in cands:
         win = "-" if c["win"] is None else f"{c['win']:.2f} ({c['pair']['wins']}/{c['pair']['ties']}/{c['pair']['losses']})"
         cost = f"${c['usd_per_query']:.5f}" if c["priced"] else "$0 (GPU 시간 따로)"
         body.append([str(c["model"]), str(c["prompt"]), _metric(c["m"]["faithfulness"]), _metric(c["m"]["answer_relevancy"]),
+                     _metric(c["m"]["citation_accuracy"]),
                      _p(c["dont_know"]), _p(c["refusal_answerable"]), _p(c["m"]["context_precision"]["pass"]),
                      _p(c["m"]["context_recall"]["pass"]), win, str(c["judge_errors"]), cost, _ms(c["ms_mean"]),
                      _ms(c["ms_p95"]), c["verdict"]])
@@ -257,7 +262,7 @@ def run(cand_args, pair_paths, crit_all):
         md += "\n\n쌍별 비교 (두 순서 모두 같은 쪽을 골라야 승, 아니면 무승부):\n\n" + pair_table(pairs)
     c0 = cands[0]
     md += (f"\n\n심판: {c0['judge_model']} (지시문 {c0['judge_version']}), 채점 질의 {len(c0['ids'])}건. "
-           f"통과율 = P/(P+F), 근거 충실도는 답을 피한 답을 빼고 센다. 기준값: "
+           f"통과율 = P/(P+F), 근거 충실도·인용 정확도는 답을 피한 답을 빼고 센다. 기준값: "
            + json.dumps({k: v for k, v in crit.items() if k != "baseline"}, ensure_ascii=False))
     out = [{k: c[k] for k in ("model", "prompt", "answers_file", "judge_file", "m", "dont_know", "refusal_answerable", "win",
                               "pair", "judge_errors", "priced", "usd_per_query", "ms_mean", "ms_p95", "n", "verdict")}

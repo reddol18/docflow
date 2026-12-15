@@ -6,7 +6,7 @@
   JUDGE_API_KEY_FILE 심판 서버 키 파일 (선택)
   JUDGE_TIMEOUT_SECONDS  호출 한 번의 시간 제한 (기본 120)
   JUDGE_BASELINE / JUDGE_DROP  주간 경보 기준선(기본 0.8)·지난주 대비 하락 폭(기본 0.10) — app/opseval.py check_alerts
-심판은 사전 평가 심판(eval/answer/judge.py, Ragas 0.4.3 Faithfulness)과 같은 방식·같은 지시문(ko-3, app/judge_prompts_ko.yaml):
+심판은 사전 평가 심판(eval/answer/judge.py, Ragas 0.4.3 Faithfulness)과 같은 방식·같은 지시문(ko-4, app/judge_prompts_ko.yaml):
   1) '모른다' 판정(custom.refusal) — 답을 피했으면 점수 없음(사전 평가에서도 N)
   2) 진술 나누기(faithfulness.statement_generator_prompt + 예시) → 3) 진술마다 문맥으로 뒷받침되나(nli_statement_prompt + 예시)
   점수 = 뒷받침된 진술 / 진술 수 (Ragas와 같은 식). 문맥 = 답변 모델이 본 문서 글 그대로 (app/llm.py doc_contexts).

@@ -10,6 +10,8 @@ a·b·tie로 바꾸고, 쌍별 결과(pairwise.py)의 질의별 result(두 순�
 통과 기준 = #21과 같다 (agreement.py MIN_AGREEMENT·MIN_KAPPA·MAX_SKEW, verdict):
   일치율 ≥ 80% 그리고 kappa ≥ 0.6 → 승률 사용. 일치율 ≥ 80%이고 한쪽 값이 90% 넘게 한 범주로 몰렸으면 일치율만으로 사용.
   아니면 쌍별 지시문을 한 번 고쳐 재채점(--revision 0), 고친 뒤에도(--revision 1) 못 넘으면 승률은 참고값으로만 (win_rate_min null 유지).
+재판정 (--rejudge, https://github.com/reddol18/docflow/issues/195): 같은 두 답변을 새 지시문 판(pw-3)으로 다시 판정한 결과도
+  같은 채점표·열쇠로 잰다 — 열쇠의 label 대신 두 답변 파일(이름·답변 지시문 해시)과 질의 세트가 같은지 본다.
 결과: 표준 출력에 마크다운, --out에 JSON.
 
 실행 (표준 라이브러리만):
@@ -90,11 +92,22 @@ TIE_RULES = {  # 사람 비김 처리 — 측정 전에 정한다 (https://githu
 }
 
 
-def evaluate(human, key, pw, revision=0, tie_rule="exclude"):
+def same_pair(key, pw):
+    """열쇠와 쌍별 결과가 같은 두 답변 파일(파일 이름·답변 지시문 해시)·같은 질의 세트인가 — 재판정(--rejudge) 확인"""
+    return key.get("queries_sha256") == pw.get("queries_sha256") and all(
+        (key.get(s) or {}).get(f) == (pw.get(s) or {}).get(f) for s in ("a", "b") for f in ("file", "answer_prompt_sha256"))
+
+
+def evaluate(human, key, pw, revision=0, tie_rule="exclude", rejudge=False):
+    """rejudge: 표를 만든 쌍별 결과가 아니라 같은 두 답변을 다른 지시문 판(예: pw-3)으로 다시 판정한 결과와 맞춘다 —
+    label 대신 두 답변 파일·질의 세트가 같은지 본다 (사람·Claude 판정은 두 답변에 대한 것이라 그대로 쓸 수 있다)"""
     if tie_rule not in TIE_RULES:
         raise ValueError(f"모르는 비김 처리: {tie_rule} (가능: {', '.join(TIE_RULES)})")
-    if key.get("pairwise_label") != pw.get("label") or key.get("queries_sha256") != pw.get("queries_sha256"):
-        raise ValueError("열쇠가 이 쌍별 결과로 만든 것이 아니다 (label·질의 세트)")
+    if rejudge:
+        if not same_pair(key, pw):
+            raise ValueError("열쇠와 쌍별 결과의 두 답변 파일·질의 세트가 다르다 (--rejudge)")
+    elif key.get("pairwise_label") != pw.get("label") or key.get("queries_sha256") != pw.get("queries_sha256"):
+        raise ValueError("열쇠가 이 쌍별 결과로 만든 것이 아니다 (label·질의 세트) — 같은 쌍을 다시 판정한 결과면 --rejudge")
     pos = key["position_a_is"]
     judge = {r["id"]: r for r in pw["rows"]}
     extra = sorted(set(human) - set(pos))
@@ -105,6 +118,8 @@ def evaluate(human, key, pw, revision=0, tie_rule="exclude"):
     for rid in sorted(pos):
         if rid in missing:
             continue
+        if rid not in judge:
+            raise ValueError(f"{rid}: 쌍별 결과에 없는 쌍 (--ids로 일부만 판정했나)")
         h = human[rid]
         j = judge[rid]["result"]
         if j not in CATS:
@@ -157,17 +172,21 @@ def main(argv=None):
     ap.add_argument("--revision", type=int, default=0, help="쌍별 지시문 고친 횟수 (0: 미달이면 재채점, 1: 미달이면 참고값)")
     ap.add_argument("--human-ties", required=True, choices=sorted(TIE_RULES),
                     help="사람 비김 처리 (측정 전에 정한 것): exclude = 빼고 따로 보고, category = 3범주로 넣음")
+    ap.add_argument("--rejudge", action="store_true",
+                    help="표를 만든 쌍별 결과가 아니라 같은 두 답변을 다시 판정한 결과(예: pw-3)면 "
+                         "— label 대신 답변 파일·질의 세트를 맞춘다")
     ap.add_argument("--out", default="")
     a = ap.parse_args(argv)
     pw = json.loads(Path(a.pairwise).read_text(encoding="utf-8"))
     key = json.loads(Path(a.key).read_text(encoding="utf-8"))
-    res = evaluate(read_human(a.human), key, pw, a.revision, a.human_ties)
+    res = evaluate(read_human(a.human), key, pw, a.revision, a.human_ties, a.rejudge)
     print(f"쌍별 심판 {pw['judge']['model']} · 지시문 {pw['prompts']['version']} ({pw['prompts']['sha256'][:12]}) · "
           f"기준 일치율 ≥ {MIN_AGREEMENT:.0%} 그리고 kappa ≥ {MIN_KAPPA} (또는 쏠림 > {MAX_SKEW:.0%}이면 일치율만) · "
-          f"{TIE_RULES[a.human_ties]}")
+          f"{TIE_RULES[a.human_ties]}" + (f" · 재판정 (표는 {key.get('pairwise_label')}로 만듦)" if a.rejudge else ""))
     print(table(res))
     if a.out:
-        Path(a.out).write_text(json.dumps({"pairwise_label": pw["label"], "prompts": pw["prompts"], "revision": a.revision,
+        Path(a.out).write_text(json.dumps({"pairwise_label": pw["label"], "sheet_pairwise_label": key.get("pairwise_label"),
+                                           "rejudge": a.rejudge, "prompts": pw["prompts"], "revision": a.revision,
                                            "gate": {"agreement": MIN_AGREEMENT, "kappa": MIN_KAPPA, "skew_over": MAX_SKEW},
                                            "human_tie_rule": TIE_RULES[a.human_ties],
                                            **res}, ensure_ascii=False, indent=1), encoding="utf-8")

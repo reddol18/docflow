@@ -354,6 +354,43 @@ def test_rejects_option_like_host(tmp_path):
     assert not (tmp_path / "calls.jsonl").exists()  # ssh·scp를 띄우지도 않음
 
 
+def test_pod_helpers(tmp_path):
+    """#195 런파드 파드: 명령 한 줄 그대로(맥 부트스트랩 없음), 이번 실행용 known_hosts·accept-new, 표준 입력 BOM 없음·CR 없앰,
+    터널은 127.0.0.1 양쪽·ExitOnForwardFailure·-N, user@host 꼴이 아니면 ssh를 띄우지 않는다"""
+    (tmp_path / "in.txt").write_bytes("#!/bin/sh\r\necho 한글\r\n".encode("utf-8"))
+    kh = str(tmp_path / "kh")
+    body = (
+        FORCE_BOM_INPUT
+        + f"$o = Invoke-Pod -Target 'root@1.2.3.4' -Port 22011 -KnownHosts '{kh}' -Command 'cat > /tmp/x.sh' -Stdin (Load 'in.txt')\n"
+        "Save 'out.txt' $o\n"
+        "Copy-Item (Join-Path $T 'argv.json') (Join-Path $T 'argv_cmd.json')\n"
+        f"$p = Start-PodTunnel -Target 'root@1.2.3.4' -Port 22011 -LocalPort 18434 -RemotePort 11434 -KnownHosts '{kh}'\n"
+        "[void]$p.WaitForExit(20000); Stop-PodTunnel $p\n"
+        + "".join(
+            f"try {{ {call} | Out-Null; Save 'r{i}.txt' 'NO_THROW' }} catch {{ Save 'r{i}.txt' $_.Exception.Message }}\n"
+            for i, call in enumerate([
+                f"Invoke-Pod -Target '-oProxyCommand=calc' -Port 22 -KnownHosts '{kh}' -Command 'true'",
+                f"Invoke-Pod -Target 'root@h x' -Port 22 -KnownHosts '{kh}' -Command 'true'",
+                f"Start-PodTunnel -Target 'root@h' -Port 0 -LocalPort 1 -RemotePort 2 -KnownHosts '{kh}'",
+            ]))
+    )
+    r = run_ps(tmp_path, body)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    pod_opts = SSH_OPTS + ["-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={kh}", "-o", "LogLevel=ERROR",
+                           "-o", "ForwardAgent=no", "-o", "ForwardX11=no"]
+    # 명령 호출은 설정 파일의 포워딩까지 지우고(ClearAllForwardings=yes), 터널은 -L이 지워지지 않게 그 옵션을 넣지 않는다
+    assert json.loads(read(tmp_path, "argv_cmd.json")) == pod_opts + ["-o", "ClearAllForwardings=yes",
+                                                                      "-p", "22011", "root@1.2.3.4", "cat > /tmp/x.sh"]
+    assert (tmp_path / "stdin.bin").read_bytes() == "#!/bin/sh\necho 한글\n".encode("utf-8")  # BOM·CR 없음
+    assert read(tmp_path, "out.txt").splitlines() == ["POD_STEP install 3", "POD_READY ollama=0.40.16"]
+    assert json.loads(read(tmp_path, "argv.json")) == pod_opts + ["-o", "ExitOnForwardFailure=yes", "-N", "-L",
+                                                                  "127.0.0.1:18434:127.0.0.1:11434", "-p", "22011", "root@1.2.3.4"]
+    assert "ClearAllForwardings=yes" not in json.loads(read(tmp_path, "argv.json"))
+    for i, want in enumerate(["파드 주소가 이상합니다", "파드 주소가 이상합니다", "파드 SSH 포트가 이상합니다"]):
+        assert read(tmp_path, f"r{i}.txt").startswith(want), i
+    assert len(calls(tmp_path)) == 2  # 잘못된 주소로는 ssh를 띄우지 않음
+
+
 @pytest.mark.skipif(shutil.which("ssh.exe") is None, reason="Windows OpenSSH 없음")
 def test_ssh_resolved_to_full_path(tmp_path):
     r = run_ps(tmp_path, "Save 'exe.txt' @($RemoteSshExe[0], $RemoteScpExe[0], $RemoteSshExe.Count)\n", fake=False)

@@ -233,7 +233,7 @@ def test_sample_about_five_percent(app, monkeypatch):
     assert 10 <= n <= 35 and scored == n == len(fj.calls)  # 기대 20건
     assert rows("SELECT count(*) AS n FROM answer_log")[0]["n"] == 400
     assert rows("SELECT DISTINCT judge_version, judge_model FROM answer_log WHERE score IS NOT NULL") == \
-        [{"judge_version": "ko-3", "judge_model": "fake-judge"}]
+        [{"judge_version": judge.VERSION, "judge_model": "fake-judge"}]
     # 같은 답을 다시 처리하면(임대를 잃고 재처리) 앞 기록 그대로 — 두 번 채점하지 않는다
     assert not judge.after_answer(f"ans{0:020d}", 1, "가상 질문", out, ["문맥"], rng=lambda: 0.0, cfg=cfg)
     assert len(fj.calls) == n
