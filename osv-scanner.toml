@@ -41,13 +41,14 @@ id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-01-04
 reason = "minimatch 10.2.6 escape 결과 불일치(11.0.8 메이저에서 고침): frontend dev(eslint)·promptfoo 하네스 lock에만, 이미지에 없음. promptfoo 쪽은 0.127.x로 올려 없앰, frontend는 eslint 갱신 때 https://github.com/reddol18/docflow/issues/191"
 # 2026-12-08 새 권고 — main에서도 check osv가 실패해 모든 PR 병합이 막힘. 2026-12-08 사용자 결정: 잠정 수용(만료 2026-12-20, W51 끝),
-# 실제로 올리는 일은 https://github.com/reddol18/docflow/issues/207 . 만료 전에 못 고치면 그때 다시 판단.
+# 실제로 올리는 일은 https://github.com/reddol18/docflow/issues/207. 만료 전에 못 고치면 그때 다시 판단.
 # 2026-12-15: filelock 31건은 requirements.lock·eval/answer/requirements.lock을 filelock 4.3.3으로 올려 항목을 지웠다 (https://github.com/reddol18/docflow/issues/207).
 # 남은 glob 1건: 고친 판이 14.0.6(메이저 14)뿐이라 overrides로 올리면 promptfoo 0.125.0의 glob ^13 계약을 깬다 → promptfoo 0.127.x(https://github.com/reddol18/docflow/issues/191)와 함께 없앤다.
+# 2026-12-15 사용자 결정: 만료를 2027-01-04로 연장(같은 #191을 따르는 glob·minimatch 항목과 같은 날), 추적 이슈 #191.
 [[IgnoredVulns]]
 id = "GHSA-c6wh-w8c3-cv3g"
-ignoreUntil = 2026-12-20
-reason = "glob 13.0.7 root/cwd에 중괄호가 있으면 절대 ignore 패턴 무시: eval/promptfoo 하네스(개발 PC 전용)가 우리 설정 경로만 찾음. https://github.com/reddol18/docflow/issues/207 · https://github.com/reddol18/docflow/issues/191"
+ignoreUntil = 2027-01-04
+reason = "glob 13.0.7 root/cwd에 중괄호가 있으면 절대 ignore 패턴 무시: eval/promptfoo 하네스(개발 PC 전용)가 우리 설정 경로만 찾음. 고친 판은 메이저 14뿐 → promptfoo 0.127.x로 올려 없앰 https://github.com/reddol18/docflow/issues/191"
 # 2026-12-15: mongoose 9.12.0 → 9.13.5·mongodb 7.8.0 → 7.9.1을 eval/promptfoo/package.json overrides로 올려 12-08에 잠정 수용했던 2건
 #   (GHSA-25v4-hrwm-qj9f·GHSA-xfcm-rmv3-crmq)과 새 권고 2건(GHSA-5554-xpxf-j3jr·GHSA-c5cf-gf4q-92vj)을 함께 없앴다. https://github.com/reddol18/docflow/issues/207
 #   mongoose 9.13.x는 mongodb ~7.9를 요구해 semver 계약 안이다 (natural 8.2.6 → mongoose ^9.2.1, 선택 의존성).
