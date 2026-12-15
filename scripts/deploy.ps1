@@ -37,10 +37,17 @@ try {
         # 배포 검사는 늘 기본 도구 폴더로 — 시험용 경로 변수는 검사 동안만 지우고 끝나면 되돌린다 (https://github.com/reddol18/docflow/issues/46)
         $savedToolsDir = $env:DOCFLOW_TOOLS_DIR
         Remove-Item Env:DOCFLOW_TOOLS_DIR -ErrorAction SilentlyContinue
+        # 디스크 여유 기준도 기본값(15GB)으로 — 시험용 DOCFLOW_MIN_FREE_GB는 검사 동안만 지운다. check.ps1은 check 잠금(git 공통 폴더 check.lock)을
+        # 따르므로 다른 worktree의 check가 돌고 있으면 기다린 뒤 돈다 (https://github.com/reddol18/docflow/issues/223)
+        $savedMinFree = $env:DOCFLOW_MIN_FREE_GB
+        Remove-Item Env:DOCFLOW_MIN_FREE_GB -ErrorAction SilentlyContinue
         try {
             & (Join-Path $PSScriptRoot "check.ps1") -NoStatus  # 배포 검사는 main에서 돈다 — PR 병합 게이트 status는 올리지 않는다 (https://github.com/reddol18/docflow/issues/85)
             $checkCode = $LASTEXITCODE
-        } finally { if ($null -ne $savedToolsDir) { $env:DOCFLOW_TOOLS_DIR = $savedToolsDir } }
+        } finally {
+            if ($null -ne $savedToolsDir) { $env:DOCFLOW_TOOLS_DIR = $savedToolsDir }
+            if ($null -ne $savedMinFree) { $env:DOCFLOW_MIN_FREE_GB = $savedMinFree }
+        }
         if ($checkCode) { throw "로컬 검사 실패. 배포하지 않습니다." }
     }
 
