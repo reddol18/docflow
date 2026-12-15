@@ -1,0 +1,5 @@
+# 알려진 불안정 시험 (https://github.com/reddol18/docflow/issues/223) — scripts/check.ps1 pytest 단계가 읽는다.
+# 한 줄에 '<시험> <이슈 URL>': 시험은 pytest node id(tests/x.py::test_y) 또는 함수 이름. 이슈 URL 필수(없으면 check가 그 줄을 오류로 보고 실패).
+# pytest 실패가 이 목록 안 시험뿐일 때만 그 시험만 한 번 다시 돌리고, 요약 표와 logs/check_runs.jsonl에 남긴다. 목록 밖 실패가 섞이면 그대로 실패.
+# 고치면(이슈 닫으면) 줄을 지운다.
+test_failed_login_reasons https://github.com/reddol18/docflow/issues/216

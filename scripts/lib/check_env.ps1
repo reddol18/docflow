@@ -1,0 +1,218 @@
+﻿# check 환경 도우미 (https://github.com/reddol18/docflow/issues/223, W50 회고 결정 A) — scripts/check.ps1·scripts/new_worktree.ps1이 점 소싱한다.
+# 배포 전 검사가 코드와 무관한 환경 문제로 막히지 않게:
+#   1. 디스크 여유: 작업 폴더가 있는 드라이브 여유가 기준(기본 15GB, DOCFLOW_MIN_FREE_GB로 바꿈 — 기준값은 Get-MinFreeGB 한 곳) 미만이면 멈춘다
+#   2. check 잠금: git 공통 폴더(git rev-parse --git-common-dir) 안 check.lock 하나를 모든 worktree가 함께 본다 — 한 번에 check 하나
+#   3. 불안정 시험 목록 tests/flaky.txt: 실패가 목록 안 시험뿐일 때만 그 시험만 한 번 다시 돌린다 (빈 포트 고르기는 #185 범위라 여기 없음)
+
+# ---------- 1. 디스크 여유 ----------
+
+function Get-MinFreeGB {
+    # 기준값은 여기 한 곳. 시험·특수한 경우에만 DOCFLOW_MIN_FREE_GB로 바꾼다 (바꿨으면 Test-DiskFree가 늘 보인다)
+    $v = $env:DOCFLOW_MIN_FREE_GB
+    if (-not $v) { return 15 }
+    if ($v -notmatch '^\d{1,6}$') { throw "DOCFLOW_MIN_FREE_GB 값이 0 이상의 정수가 아님(6자리까지): '$v'" }
+    return [int]$v
+}
+
+function Test-DiskFree {
+    # $Path가 있는 드라이브(없는 경로면 만들 자리의 드라이브) 여유가 기준 미만이면 throw. 넉넉하면 한 줄 보이고 여유(GB)를 돌려준다
+    param([Parameter(Mandatory)][string]$Path, [string]$What = "작업을")
+    $min = Get-MinFreeGB
+    $drive = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path))
+    $free = [math]::Round(([IO.DriveInfo]::new($drive)).AvailableFreeSpace / 1GB, 1)
+    $src = if ($env:DOCFLOW_MIN_FREE_GB) { " — 경고: 기본값이 아님 (DOCFLOW_MIN_FREE_GB=$min)" } else { "" }
+    if ($free -lt $min) {
+        throw ("!! 디스크 여유 모자람: $drive 여유 $($free)GB가 기준 $($min)GB보다 적어 $What 멈춥니다$src. " +
+               "안 쓰는 worktree(git worktree list → git worktree remove <경로>)나 node_modules를 지운 뒤 다시 하세요 " +
+               "(https://github.com/reddol18/docflow/issues/223)")
+    }
+    Write-Host "디스크 여유: $drive $($free)GB (기준 $($min)GB)$src"
+    return $free
+}
+
+# ---------- 2. check 잠금 ----------
+
+function Get-CheckLockPath {
+    # 모든 worktree가 같은 파일을 보도록 git 공통 폴더 안에 둔다 (본 저장소에서는 상대 경로 .git, worktree에서는 절대 경로가 온다)
+    param([Parameter(Mandatory)][string]$Root)
+    $common = "$(git -C $Root rev-parse --git-common-dir)".Trim()
+    if ($LASTEXITCODE -or -not $common) { throw "git rev-parse --git-common-dir 실패 — check 잠금 파일 위치를 정하지 못함" }
+    $abs = if ([IO.Path]::IsPathRooted($common)) { $common } else { Join-Path $Root $common }
+    return (Join-Path ([IO.Path]::GetFullPath($abs)) "check.lock")
+}
+
+function Get-ProcStart([int]$Id) {
+    # $null = 그 PID 프로세스 없음, "" = 있지만 시작 시각을 못 읽음(권한), 아니면 UTC 시작 시각 (PID 재사용 구별용)
+    try { $p = Get-Process -Id $Id -ErrorAction Stop } catch { return $null }
+    try { return $p.StartTime.ToUniversalTime().ToString("o") } catch { return "" }
+}
+
+function Read-CheckLock([string]$LockPath) {
+    # $null = 잠금 없음. 읽기 실패·깨진 내용은 bad (쓰는 중일 수 있다)
+    try { $raw = [IO.File]::ReadAllText($LockPath) } catch {
+        if (-not (Test-Path -LiteralPath $LockPath)) { return $null }
+        return [pscustomobject]@{ bad = $true; raw = $null }
+    }
+    try { $j = $raw | ConvertFrom-Json } catch { $j = $null }
+    if (-not $j -or -not ($j.pid -as [int])) { return [pscustomobject]@{ bad = $true; raw = $raw } }
+    return [pscustomobject]@{ bad = $false; raw = $raw; pid = [int]$j.pid; procStart = "$($j.procStart)"
+                              startedAt = "$($j.startedAt)"; worktree = "$($j.worktree)" }
+}
+
+function Get-StaleReason($Lock, [string]$LockPath) {
+    # 잠금이 낡았으면 이유, 살아 있으면 $null
+    if ($Lock.bad) {
+        $item = Get-Item -LiteralPath $LockPath -ErrorAction SilentlyContinue
+        if ($item -and ((Get-Date) - $item.LastWriteTime).TotalSeconds -gt 60) { return "내용을 읽을 수 없는 잠금(60초 넘게 그대로)" }
+        return $null  # 막 쓰는 중일 수 있다 — 다음 차례에 다시 본다
+    }
+    if ($Lock.pid -eq $PID) { return "이 프로세스(PID $PID)가 남긴 잠금" }  # check는 다시 들어가지 않는다 — 전에 끊긴 실행의 흔적
+    $now = Get-ProcStart $Lock.pid
+    if ($null -eq $now) { return "PID $($Lock.pid)가 이미 끝남" }
+    if ($now -and $Lock.procStart -and $now -ne $Lock.procStart) { return "PID $($Lock.pid)는 다른 프로그램이 다시 씀(시작 시각이 다름)" }
+    return $null
+}
+
+function Enter-CheckLock {
+    # 잠금을 쥘 때까지 기다린다. 쥐면 Exit-CheckLock에 넘길 객체, $TimeoutSec이 지나면 throw
+    param([Parameter(Mandatory)][string]$LockPath, [string]$Worktree = (Get-Location).Path,
+          [int]$TimeoutSec = 1800, [int]$PollMs = 2000)
+    $content = ConvertTo-Json -Compress -InputObject ([ordered]@{
+            pid = $PID; procStart = (Get-ProcStart $PID); startedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); worktree = $Worktree })
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $told = $null; $vanished = 0
+    while ($true) {
+        try {
+            # 없을 때만 만든다(CreateNew) — 두 check가 동시에 와도 하나만 성공
+            $fs = [IO.File]::Open($LockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+            try { $b = [Text.UTF8Encoding]::new($false).GetBytes($content); $fs.Write($b, 0, $b.Length) } finally { $fs.Dispose() }
+            return [pscustomobject]@{ path = $LockPath; content = $content; waitedSec = [int]$sw.Elapsed.TotalSeconds }
+        } catch {
+            if (-not (Test-Path -LiteralPath $LockPath)) {  # 이미 있어서가 아닌 실패(폴더 없음·권한) — 몇 번 겪으면 그대로 실패
+                if (++$vanished -gt 5) { throw "check 잠금 파일을 만들지 못함 ($LockPath): $_" }
+                continue
+            }
+        }
+        $cur = Read-CheckLock $LockPath
+        if ($null -eq $cur) { continue }
+        $why = Get-StaleReason $cur $LockPath
+        if ($why) {
+            # 낡은 잠금을 푼다. 지우기 직전에 다시 읽어 그 사이 남이 새로 쥔 잠금은 지우지 않는다
+            $again = Read-CheckLock $LockPath
+            if ($again -and $again.raw -eq $cur.raw) {
+                Remove-Item -LiteralPath $LockPath -Force -ErrorAction SilentlyContinue
+                Write-Host "check 잠금 정리: $why — 잠금을 풀고 진행"
+            }
+            continue
+        }
+        $holder = "PID $($cur.pid), 시작 $($cur.startedAt), worktree $($cur.worktree)"
+        if ($cur.bad) { $holder = "잠금 내용을 읽는 중" }
+        if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) {
+            throw ("!! 다른 check가 $(if ($TimeoutSec % 60) { "$($TimeoutSec)초" } else { "$($TimeoutSec / 60)분" }) 넘게 끝나지 않아 멈춥니다 — 잠금을 쥔 $holder. " +
+                   "그 check가 멈춘 것이 확실하면 그 프로세스를 끝내거나 $LockPath 를 지우세요 (https://github.com/reddol18/docflow/issues/223)")
+        }
+        if (-not $cur.bad -and $told -ne $cur.raw) {  # 쥔 쪽이 바뀌면 다시 한 줄
+            Write-Host "다른 check가 돌고 있어 기다립니다 ($holder)" -ForegroundColor Yellow
+            $told = $cur.raw
+        }
+        Start-Sleep -Milliseconds $PollMs
+    }
+}
+
+function Exit-CheckLock($Lock) {
+    # 내가 쥔 잠금만 푼다 (내용이 다르면 남의 잠금 — 건드리지 않는다)
+    if (-not $Lock) { return }
+    $cur = Read-CheckLock $Lock.path
+    if ($cur -and $cur.raw -eq $Lock.content) { Remove-Item -LiteralPath $Lock.path -Force -ErrorAction SilentlyContinue }
+    elseif ($cur) { Write-Host "경고: check 잠금이 다른 실행의 것으로 바뀌어 있어 두고 끝냄 ($($Lock.path))" -ForegroundColor Yellow }
+}
+
+# ---------- 3. 불안정 시험 목록 ----------
+
+function Read-FlakyList([string]$Path) {
+    # 한 줄에 '<시험> <이슈 URL>' (시험 = pytest node id 또는 함수 이름). '#'로 시작하는 줄·빈 줄은 무시.
+    # URL이 없거나 형식이 틀린 줄은 errors로 (그 줄은 쓰지 않는다)
+    $issueRe = '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/\d+$'
+    $entries = [System.Collections.Generic.List[object]]::new()
+    $errors = [System.Collections.Generic.List[string]]::new()
+    if (Test-Path -LiteralPath $Path) {
+        $n = 0
+        foreach ($line in [IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8)) {
+            $n++
+            $t = $line.Trim()
+            if (-not $t -or $t.StartsWith("#")) { continue }
+            $f = @($t -split '\s+')
+            if ($f.Count -ne 2 -or $f[1] -cnotmatch $issueRe) {
+                $errors.Add("tests/flaky.txt $($n)번째 줄: '<시험> <이슈 URL(https://github.com/.../issues/번호)>' 형식이 아님 (이슈 URL 필수): $t"); continue
+            }
+            if ($f[0] -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9_./:\[\]-]*$') { $errors.Add("tests/flaky.txt $($n)번째 줄: 시험 이름 형식이 틀림: $($f[0])"); continue }
+            $entries.Add([pscustomobject]@{ test = $f[0]; issue = $f[1]; line = $n })
+        }
+    }
+    return [pscustomobject]@{ entries = $entries.ToArray(); errors = $errors.ToArray() }
+}
+
+function Test-FlakyMatch([string]$NodeId, [string]$Entry) {
+    # node id 항목(::가 있음)은 그 node id(매개변수 [..] 붙은 것 포함), 이름 항목은 마지막 이름이 같은 시험
+    $base = $NodeId -replace '\[.*\]$', ''
+    if ($Entry.Contains("::")) { return ($NodeId -ceq $Entry -or $base -ceq $Entry) }
+    if (-not $base.Contains("::")) { return $false }  # 모으기 오류(파일 node id)는 어떤 이름과도 맞지 않는다
+    return (($base -split '::')[-1] -ceq $Entry)
+}
+
+function Get-FlakyDecision {
+    # 실패한 node id들 → 다시 돌릴지. 목록 밖 실패가 하나라도 있으면 다시 돌리지 않는다
+    param([string[]]$Failed = @(), [object[]]$Entries = @())
+    $flaky = [System.Collections.Generic.List[object]]::new()
+    $outside = [System.Collections.Generic.List[string]]::new()
+    foreach ($id in @($Failed | Where-Object { $_ })) {
+        $m = @($Entries | Where-Object { Test-FlakyMatch $id $_.test }) | Select-Object -First 1
+        if ($m) { $flaky.Add([pscustomobject]@{ test = $id; issue = $m.issue }) } else { $outside.Add($id) }
+    }
+    return [pscustomobject]@{ rerun = ($flaky.Count -gt 0 -and $outside.Count -eq 0); flaky = $flaky.ToArray(); outside = $outside.ToArray() }
+}
+
+function Get-PytestFailed([string]$CacheDir) {
+    # pytest 캐시(v/cache/lastfailed)의 실패 node id들. 실행마다 새 캐시 폴더를 쓰므로 이번 실행 것만 있다
+    $f = Join-Path $CacheDir "v\cache\lastfailed"
+    if (-not (Test-Path -LiteralPath $f)) { return @() }
+    $j = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    if (-not $j) { return @() }
+    return @($j.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { $_.Name })
+}
+
+function Invoke-PytestWithFlakyRerun {
+    # & $Run <캐시 폴더> <node id 배열> 로 pytest를 부른다($LASTEXITCODE = pytest 종료 코드). 실패(1)가 목록 안 시험뿐이면
+    # 그 시험만 한 번 다시 돌린다. 돌려주는 값: code(최종 종료 코드), reruns({test, issue, ok}), errors(목록 형식 오류 — 있으면 code 1)
+    param([Parameter(Mandatory)][scriptblock]$Run, [Parameter(Mandatory)][string]$FlakyPath, [string]$CacheDir)
+    $own = -not $CacheDir
+    if ($own) { $CacheDir = Join-Path ([IO.Path]::GetTempPath()) ("docflow-pytest-" + [IO.Path]::GetRandomFileName()) }
+    $list = Read-FlakyList $FlakyPath
+    $reruns = @()
+    try {
+        $global:LASTEXITCODE = 0
+        & $Run $CacheDir @() | Out-Host
+        $code = $LASTEXITCODE
+        if ($code -eq 1) {
+            $d = Get-FlakyDecision -Failed (Get-PytestFailed $CacheDir) -Entries $list.entries
+            if ($d.rerun) {
+                $ids = @($d.flaky | ForEach-Object { $_.test })
+                Write-Host "실패가 불안정 시험 목록(tests/flaky.txt) 안 시험뿐 — 그 시험만 한 번 다시 돌린다: $($ids -join ', ')" -ForegroundColor Yellow
+                $global:LASTEXITCODE = 0
+                & $Run $CacheDir $ids | Out-Host
+                $code2 = $LASTEXITCODE
+                $still = @(Get-PytestFailed $CacheDir)  # 다시 돌려 통과한 시험은 pytest가 lastfailed에서 지운다
+                $reruns = @($d.flaky | ForEach-Object { [pscustomobject]@{ test = $_.test; issue = $_.issue; ok = ($still -notcontains $_.test) } })
+                $code = if ($code2 -eq 0 -and -not @($reruns | Where-Object { -not $_.ok }).Count) { 0 } else { 1 }
+                Write-Host ("다시 돌린 결과: " + (($reruns | ForEach-Object { "$($_.test) $(if ($_.ok) { '통과' } else { '실패' }) ($($_.issue))" }) -join '; '))
+            } elseif (@($d.flaky).Count) {
+                Write-Host "목록 밖 실패가 있어 다시 돌리지 않음: $($d.outside -join ', ')" -ForegroundColor Red
+            }
+        }
+        foreach ($e in $list.errors) { Write-Host "!! $e" -ForegroundColor Red }
+        if ($list.errors.Count -and ($code -eq 0 -or $code -eq 5)) { $code = 1 }
+    } finally {
+        if ($own) { Remove-Item -Recurse -Force -LiteralPath $CacheDir -ErrorAction SilentlyContinue }
+    }
+    return [pscustomobject]@{ code = $code; reruns = $reruns; errors = $list.errors }
+}

@@ -31,6 +31,13 @@ main ruleset이 이 status를 병합 필수 조건으로 건다. 올리지 않�
 JSON 한 줄을 덧붙인다 — 시각·브랜치·커밋·커밋 안 된 변경 여부·검사별 pass/fail/skip만 (경로·환경 변수·출력은 넣지 않는다).
 워크트리에서 돌려도 본 저장소(git common dir의 부모) 한 파일에 모인다. `scripts/weekly_metrics.py`가 브랜치별 첫 실행을 센다.
 기록을 못 써도 경고만 하고 검사 결과(종료 코드)는 그대로.
+
+환경 때문에 막히지 않게 (https://github.com/reddol18/docflow/issues/223, 도우미는 scripts/lib/check_env.ps1):
+- 시작에 작업 폴더 드라이브 여유가 기준(15GB, DOCFLOW_MIN_FREE_GB) 미만이면 검사하지 않고 멈춘다(종료 코드 1, 실행 기록 안 남김).
+- 잠금: git 공통 폴더 안 check.lock — 모든 worktree(와 deploy.ps1 안의 check)가 한 번에 하나만 돈다. 이미 돌고 있으면
+  '다른 check가 돌고 있어 기다립니다 (PID, 시작 시각, worktree)' 한 줄을 보이고 최대 30분 기다린다(넘으면 실패). 잠금의 PID가 죽었으면
+  풀고 진행. 정상·예외·Ctrl+C 종료 모두 finally에서 푼다.
+- pytest 실패가 tests/flaky.txt 안 시험뿐이면 그 시험만 한 번 다시 돌리고, 요약 표 pytest 칸과 실행 기록 reruns에 남긴다.
 #>
 param(
     [switch]$Quick,
@@ -46,6 +53,7 @@ $Skip = @($Skip | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() 
 if ($Quick) { $Skip += "osv", "semgrep", "trivy" }
 $env:PYTHONUTF8 = "1"
 $results = [System.Collections.Generic.List[object]]::new()
+$reruns = [System.Collections.Generic.List[object]]::new()  # 불안정 시험 다시 돌림 {test, issue, ok} (issues/223)
 
 function Step([string]$name, [bool]$blocking, [scriptblock]$body) {
     if ($Skip -contains $name) { $results.Add([pscustomobject]@{ name = $name; ok = $null; blocking = $blocking; sec = 0 }); return }
@@ -113,6 +121,16 @@ function Get-Tool([string]$name) {
     return $path
 }
 
+# 디스크 여유 → 잠금 (https://github.com/reddol18/docflow/issues/223). 기다렸으면 그 사이 줄었을 수 있어 여유를 한 번 더 본다
+. (Join-Path $PSScriptRoot "lib\check_env.ps1")
+try { Test-DiskFree -Path $root -What "검사를" | Out-Null } catch { Write-Host $_ -ForegroundColor Red; exit 1 }
+$lock = $null
+try {
+    $lock = Enter-CheckLock -LockPath (Get-CheckLockPath $root) -Worktree $root
+    if ($lock.waitedSec -gt 0) { Test-DiskFree -Path $root -What "검사를" | Out-Null }
+} catch { Exit-CheckLock $lock; Write-Host $_ -ForegroundColor Red; exit 1 }
+try {  # 잠금 — 끝의 finally에서 푼다 (아래 본문은 diff를 줄이려 들여쓰기를 그대로 둔다)
+
 Push-Location $root
 try {
     $fullSha = (git rev-parse HEAD).Trim()
@@ -177,8 +195,14 @@ try {
         $code = 1
         try {
             # 버전은 requirements-test.txt (앱을 불러와 경로 보호를 시험할 만큼, OCR 제외)
-            uv run --quiet --no-project --with-requirements requirements-test.txt python -m pytest -q
-            $code = $LASTEXITCODE
+            # 실패가 tests/flaky.txt(알려진 불안정 시험, 이슈 URL 필수) 안 시험뿐이면 그 시험만 한 번 다시 돌린다 — 목록 밖 실패가 섞이면 그대로 실패
+            # (https://github.com/reddol18/docflow/issues/223). 실패 목록은 실행마다 새 pytest 캐시 폴더의 lastfailed에서 읽는다
+            $py = Invoke-PytestWithFlakyRerun -FlakyPath (Join-Path $root "tests\flaky.txt") -Run {
+                param($cache, $tests)
+                uv run --quiet --no-project --with-requirements requirements-test.txt python -m pytest -q -o "cache_dir=$cache" @tests
+            }
+            foreach ($x in $py.reruns) { $reruns.Add($x) }
+            $code = $py.code
             if ($code -eq 5) { Write-Host "(모은 시험 없음 — 통과로 본다)"; $code = 0 }
         } finally {
             Remove-Item Env:TEST_PG_URL, Env:TEST_PG_NO_PREPARE -ErrorAction SilentlyContinue
@@ -228,7 +252,9 @@ $at = "{0:yyyy-MM-dd HH:mm}" -f (Get-Date)
 Write-Host ("로컬 검사 ``scripts/check.ps1`` — 커밋 ``{0}``{1}, {2}" -f $sha, $(if ($dirty) { " + 커밋 안 된 변경" } else { "" }), $at)
 Write-Host "| 검사 | 결과 | 초 |"
 Write-Host "|---|---|---|"
-foreach ($r in $results) { Write-Host ("| {0} | {1} | {2} |" -f $r.name, (& $mark $r), $r.sec) }
+# 불안정 시험을 다시 돌렸으면 pytest 칸에 적는다 (칸은 '통과'/'**실패**'로 시작 그대로 — merge_gate가 앞머리로 판정)
+$rerunNote = if ($reruns.Count) { " (불안정 시험 다시 돌림: " + (($reruns | ForEach-Object { "$($_.test) $(if ($_.ok) { '통과' } else { '실패' }) $($_.issue)" }) -join "; ") + ")" } else { "" }
+foreach ($r in $results) { Write-Host ("| {0} | {1}{2} | {3} |" -f $r.name, (& $mark $r), $(if ($r.name -eq "pytest") { $rerunNote } else { "" }), $r.sec) }
 if ($failed.Count) { Write-Host "`n실패: $($failed.name -join ', ')" -ForegroundColor Red }
 else { Write-Host "`n막는 검사 모두 통과" -ForegroundColor Green }
 
@@ -244,6 +270,7 @@ try {
         quick   = [bool]$Quick
         skip    = @($Skip | Where-Object { $_ -cmatch '^[A-Za-z0-9_-]{1,32}$' } | Select-Object -Unique)  # 옵션 이름만 (pg 등)
         results = $states
+        reruns  = @($reruns | ForEach-Object { [ordered]@{ test = $_.test; issue = $_.issue; ok = $_.ok } })  # 불안정 시험 다시 돌림 (issues/223)
         ok      = ($failed.Count -eq 0)
     }
     if (-not $commonDir) { throw "git rev-parse --git-common-dir 실패" }  # 비면 저장소 밖(부모 폴더)에 쓰게 된다
@@ -293,5 +320,6 @@ if ($NoStatus) {
         default { Write-Host "commit status: 올리기 실패 (종료 코드 $stCode) — 검사 결과는 그대로" -ForegroundColor Yellow }
     }
 }
+} finally { Exit-CheckLock $lock }  # 잠금 풀기 — 정상·예외·Ctrl+C 모두
 if ($failed.Count) { exit 1 }
 exit 0
