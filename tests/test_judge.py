@@ -16,7 +16,7 @@ def test_prompts_same_as_eval_judge():
     """운영 심판 지시문(app/judge_prompts_ko.yaml)이 사전 평가 심판(eval/answer/judge_prompts_ko.yaml)의 해당 부분과 글자까지 같다"""
     ev = yaml.safe_load((ROOT / "eval" / "answer" / "judge_prompts_ko.yaml").read_text(encoding="utf-8"))
     ours = judge.load_prompts()
-    assert ours["version"] == ev["version"] == "ko-3"
+    assert ours["version"] == ev["version"] == "ko-4"
     assert ours["thresholds"]["faithfulness"] == ev["thresholds"]["faithfulness"]
     assert ours["custom"]["refusal"] == ev["custom"]["refusal"]
     for k in ("faithfulness.statement_generator_prompt", "faithfulness.nli_statement_prompt"):
@@ -63,7 +63,7 @@ def fake_chat(refused=0, verdicts=(1, 1, 0), statements=None, seen=None):
 
 
 def test_faithfulness_ragas_style():
-    """점수 = 뒷받침된 진술 / 진술 (Ragas Faithfulness와 같은 식). 지시문은 ko-3 글자 그대로 + 예시 + 입력, 문맥은 넘긴 문서 글"""
+    """점수 = 뒷받침된 진술 / 진술 (Ragas Faithfulness와 같은 식). 지시문은 ko-4 글자 그대로 + 예시 + 입력, 문맥은 넘긴 문서 글"""
     seen = []
     j = judge.Judge(judge.load_config({}), chat=fake_chat(verdicts=(1, 1, 0, 1), seen=seen))
     score, refused = j.faithfulness("가상 질문", "가상 답 [v1/v1-0001]", ["[v1/v1-0001] 문맥 하나", "[v1/v1-0002] 문맥 둘"])
