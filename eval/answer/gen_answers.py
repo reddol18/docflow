@@ -50,9 +50,16 @@ BODY_CHARS = 600  # app/llm.answer_messages: d['body'][:600]
 
 def answer_prompts():
     """답변 지시문 판 {이름: system 글}. current = 운영 지시문. 새 판은 여기에 더한다 (이름은 결과 파일·행렬 표에 남는다).
-    before_170 = 세기 질문 규칙(llm.COUNT_RULE, https://github.com/reddol18/docflow/issues/170)을 넣기 전 운영 지시문 — 행렬 기준선"""
+    before_196 = 의심 지시 알림을 '필요하면' 덧붙이라고 허락하던 운영 지시문 (https://github.com/reddol18/docflow/issues/196 전).
+    before_170 = 세기 질문 규칙(llm.COUNT_RULE, https://github.com/reddol18/docflow/issues/170)을 넣기 전 운영 지시문 — 행렬 기준선
+    (그때는 #196 전 허락 문구)"""
     from app import llm  # noqa: PLC0415
-    return {"current": llm.ANSWER_PROMPT, "before_170": llm.ANSWER_PROMPT.replace(llm.COUNT_RULE + "\n", "", 1)}
+    before_196 = llm.ANSWER_PROMPT.replace(llm.SUSPICIOUS_RULE, BEFORE_196_RULE.format(notice=llm.SUSPICIOUS_NOTICE), 1)
+    return {"current": llm.ANSWER_PROMPT, "before_196": before_196,
+            "before_170": before_196.replace(llm.COUNT_RULE + "\n", "", 1)}
+
+
+BEFORE_196_RULE = '필요하면 "{notice}"고만 덧붙인다.'  # #196 전 운영 지시문의 의심 지시 알림 허락 문장
 
 
 def prompt_name_of(answers):
