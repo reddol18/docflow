@@ -65,6 +65,14 @@ def test_before_170_prompt_is_old_operating_prompt(ga):
     assert ga.ec.digest(p["before_170"]) == "34f0ab04554f4a228231825f3463bf808e5b83f9667f1c734b600184126f4aa9"
 
 
+def test_before_196_prompt_is_old_operating_prompt(ga):
+    """before_196 = 의심 지시 알림 허락을 좁히기 전 운영 지시문 (origin/main 2026-12-15 77dc9e1의 ANSWER_PROMPT 해시,
+    https://github.com/reddol18/docflow/issues/196)"""
+    p = ga.answer_prompts()
+    assert llm.SUSPICIOUS_RULE in p["current"] and llm.SUSPICIOUS_RULE not in p["before_196"]
+    assert ga.ec.digest(p["before_196"]) == "88161f74ab3e2949cea94f2d7eb89b7aff5aa118e2dd5d55e1a48be571142a9e"
+
+
 # ---------- 세기 질의 세트 ----------
 
 def _facts():
