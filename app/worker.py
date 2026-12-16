@@ -13,6 +13,8 @@
 작업 본문은 믿지 않는다 — 철·쪽 이름을 경로에 쓰기 전에 API와 같은 규칙(main.VOL_RX, upload.page_of)과 store.under로 다시 본다.
   규칙에 안 맞는 작업은 버리고, 실행 번호를 알면 그 실행을 오류로 닫는다.
 감시 (SWEEP_SECONDS마다): 활성인데 작업 없이 오래 그대로인 실행을 오류로 닫는다 (app/runs.py sweep).
+보존 정리 (PRUNE_CHECK_SECONDS마다 보고, 마지막 정리 뒤 24시간이면): 기한이 지난 감사·신호 행을 지운다 (store.prune_due,
+  https://github.com/reddol18/docflow/issues/204). 워커가 여러 개여도 이름 잠금을 잡은 한 곳만 돈다.
 기동할 때: 끝나지 않은 철 자동 재개 (resume_unfinished) — 그래프가 중간에 멈춰 있고(next 있음·검토 대기 아님) 실행 중이 아니며
 마지막 실행이 오류·한도 멈춤이 아닌 철에 graph 이어 가기 작업을 넣는다 (예전 판에서 Pod 재시작으로 끊긴 철). 실행 중인 철은
 대기열에 작업이 남아 있으므로(Postgres 표·Redis AOF) 되찾기가 잇는다.
@@ -39,6 +41,7 @@ NOT_YET_WAIT = 1.0  # 행이 준비 중(preparing)인 작업을 되돌리기 전
 HOLD_FACTOR = 2.0  # 작업을 쥔 채 기다리는 상한 = 유휴 시간 × 이것
 HOLD_WAIT = 2.0  # 앞선 임대가 살아 있어 작업을 쥔 채 기다릴 때 다시 볼 간격 (살아 있음 표시 간격 20·30초보다 짧게)
 SWEEP_SECONDS = float(os.environ.get("SWEEP_SECONDS", "120"))
+PRUNE_CHECK_SECONDS = 3600.0  # 보존 기간 정리가 돌 때가 됐나(store.PRUNE_EVERY, 24시간) 볼 간격 — 정리는 하루 한 번만 돈다
 
 
 def first_input(vol, kind, arg):
@@ -419,6 +422,23 @@ class Worker:
             except Exception:
                 errors.log_exception("[worker] sweep")
 
+    def prune_tick(self):
+        """보존 기간 정리 한 번 보기 (https://github.com/reddol18/docflow/issues/204). 때가 아니거나 다른 워커가 하는 중이면
+        아무것도 안 한다. 실패해도 예외를 올리지 않는다 — 로그를 남기고 다음 주기에 다시 한다(시각을 남기지 않았으므로).
+        로그에는 지운 행 수만 남긴다 (행 내용 — 👎 이유·질의 글 — 은 싣지 않는다)"""
+        try:
+            n = store.prune_due()
+        except Exception:
+            errors.log_exception("[worker] 보존 정리")
+            return None
+        if n is not None:
+            print(f"[worker] 보존 정리: 감사 {n['audit']}행, 신호·답 기록 {n['signals']}행 지움", flush=True)
+        return n
+
+    def pruner(self, stopping: threading.Event, every=None):
+        while not stopping.wait(PRUNE_CHECK_SECONDS if every is None else every):
+            self.prune_tick()
+
 
 def drain(worker=None, kinds=KINDS, limit=10_000):
     """시험·개발용: 꺼낼 작업이 없을 때까지 차례로 처리한다 (한 스레드). 처리한 작업 수"""
@@ -489,6 +509,7 @@ def serve():
     print(f"[worker] {w.name} 시작: {', '.join(kinds)}", flush=True)
     threads = [threading.Thread(target=w.loop, args=(k, stopping), name=f"worker-{k}", daemon=True) for k in kinds]
     threads.append(threading.Thread(target=w.sweeper, args=(stopping,), name="worker-sweep", daemon=True))
+    threads.append(threading.Thread(target=w.pruner, args=(stopping,), name="worker-prune", daemon=True))
     for t in threads:
         t.start()
     while not stopping.wait(5):

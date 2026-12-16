@@ -268,6 +268,7 @@ ALTER TABLE stage_log ADD COLUMN IF NOT EXISTS gen int NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS stage_log_doc ON stage_log (vol, doc_id);
 CREATE TABLE IF NOT EXISTS stage_gen (vol text PRIMARY KEY, gen int NOT NULL, since timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, done_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS maint_run (name text PRIMARY KEY, done_at timestamptz NOT NULL);
 ALTER TABLE usage ADD COLUMN IF NOT EXISTS scope text;
 ALTER TABLE usage ADD COLUMN IF NOT EXISTS user_id bigint;
 CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
@@ -362,6 +363,8 @@ CREATE TABLE IF NOT EXISTS eval_feedback (
 #   run_stop = 철 실행이 멈춘 이유 (지금은 'budget' — 비용 한도). 실행·이어 가기를 시작하면 지운다
 # ↑ schema_migrations: 한 번만 돌리는 데이터 옮기기의 완료 표시 (전체를 훑는 옮기기를 시작할 때마다 다시 돌리지 않게).
 #   중간에 실패하면 표시를 남기지 않아 다음 시작에 이어서 한다
+# ↑ maint_run: 주기 작업을 마지막으로 끝낸 때 (지금은 'prune' — 보존 기간 정리, https://github.com/reddol18/docflow/issues/204).
+#   여러 파드·재시작이 같은 시각을 보도록 DB에 둔다
 # ↑ doc_stage·stage_log (https://github.com/reddol18/docflow/issues/86): 새 표만 더한다. 행이 없는 문서(예전 철)는
 #   흐름 설정의 처음 단계에 있는 것으로 본다 → 옛 철은 옮길 것 없이 그대로 열린다
 # ↑ 예전 판(https://github.com/reddol18/docflow/issues/28 이전)이 저장한 예외 원문을 표에서 지운다 (시작할 때마다, 남은 행만)
@@ -382,6 +385,7 @@ def init_db():
     prune_audit()
     prune_budget()
     prune_signals()
+    mark_pruned()  # 시작 때 정리도 주기 정리로 센다 — 배포 직후 워커가 같은 정리를 또 하지 않게
 
 
 LEGACY_COLUMNS = ("docno", "serial", "date", "recipient", "title")  # https://github.com/reddol18/docflow/issues/9 이전 고정 열
@@ -463,7 +467,7 @@ AUDIT_KEEP = "1 year"  # 감사 로그 보존 기간 (2026-11-06 확정, README)
 
 
 def prune_audit():
-    """보존 기간이 지난 감사 로그 행을 지운다 — 시작할 때마다 (배포·재시작). 지운 행 수"""
+    """보존 기간이 지난 감사 로그 행을 지운다 — 시작할 때마다 (배포·재시작)와 워커 주기 정리(prune_due). 지운 행 수"""
     with pool.connection() as c:
         return c.execute("DELETE FROM audit WHERE ts < now() - %s::interval", (AUDIT_KEEP,)).rowcount
 
@@ -472,10 +476,47 @@ SIGNAL_KEEP = os.environ.get("SIGNAL_KEEP", "180 days")  # 검색·답변 신호
 
 
 def prune_signals():
-    """보존 기간이 지난 신호·답 기록을 지운다 — 시작할 때마다. 사람 확인을 거친 후보(eval_feedback)는 남긴다"""
+    """보존 기간이 지난 신호·답 기록을 지운다 — 시작할 때마다와 워커 주기 정리(prune_due). 사람 확인을 거친 후보(eval_feedback)는 남긴다"""
     with pool.connection() as c:
         n = c.execute("DELETE FROM ops_signal WHERE ts < now() - %s::interval", (SIGNAL_KEEP,)).rowcount
         return n + c.execute("DELETE FROM answer_log WHERE ts < now() - %s::interval", (SIGNAL_KEEP,)).rowcount
+
+
+# 주기 정리 (https://github.com/reddol18/docflow/issues/204): 파드가 오래 살아도 기한이 지난 행이 남지 않게 워커가 하루 한 번
+# prune_audit·prune_signals를 돌린다. 마지막 정리 시각은 DB(maint_run)에 둔다 — 프로세스 메모리면 파드마다·재시작마다
+# 따로 세어 하루에 여러 번 돌거나 재시작 직후 시각을 잃는다. 시각은 DB 시계(clock_timestamp)로 재어 파드 시계 차이를 타지 않는다.
+# 여러 워커가 함께 떠도 이름 잠금(named_lock)을 기다리지 않고 한 번만 잡아 본다 — 못 잡으면 다른 곳이 하는 중이라 건너뛴다
+PRUNE_EVERY = dt.timedelta(hours=24)
+PRUNE_LOCK = "docflow-maint/prune"
+
+
+def mark_pruned():
+    with pool.connection() as c:
+        c.execute("INSERT INTO maint_run (name, done_at) VALUES ('prune', clock_timestamp()) "
+                  "ON CONFLICT (name) DO UPDATE SET done_at = excluded.done_at")
+
+
+def prune_age():
+    """마지막 정리 뒤 지난 시간 (DB 시계). 기록이 없으면 None"""
+    with pool.connection() as c:
+        r = c.execute("SELECT clock_timestamp() - done_at AS age FROM maint_run WHERE name = 'prune'").fetchone()
+    return None if r is None else r["age"]
+
+
+def prune_due(every=PRUNE_EVERY):
+    """마지막 정리 뒤 every가 지났으면 감사·신호 정리를 돌리고 지운 행 수 {"audit": n, "signals": n}를 돌려준다.
+    아직이거나 다른 곳이 잠금을 쥐고 있으면 None (기다리지 않음). 정리가 실패하면 시각을 남기지 않고 예외를 올린다 —
+    부르는 쪽(워커)이 로그를 남기고 다음 주기에 다시 한다"""
+    try:
+        with named_lock(PRUNE_LOCK, wait=0):
+            age = prune_age()
+            if age is not None and age < every:
+                return None
+            out = {"audit": prune_audit(), "signals": prune_signals()}
+            mark_pruned()
+            return out
+    except LockBusy:
+        return None
 
 
 def collection_dim(q, name):
@@ -1020,16 +1061,18 @@ def _pg_lock(c, key, deadline):
 
 
 @contextmanager
-def named_lock(name):
-    """이름 잠금: 프로세스 안 잠금 + Postgres 세션 advisory lock (다른 프로세스·Pod 사이). 기다림은 LOCK_WAIT까지.
+def named_lock(name, wait=None):
+    """이름 잠금: 프로세스 안 잠금 + Postgres 세션 advisory lock (다른 프로세스·Pod 사이). 기다림은 LOCK_WAIT까지
+    (wait를 주면 그만큼, 0이면 한 번만 잡아 보고 못 잡으면 바로 LockBusy).
     확인과 쓰기가 여러 연결에 걸치므로(그래프 상태·documents·edits·stage_log) 한 트랜잭션으로 묶지 않고, 잠금을 쥔 동안
     다른 요청이 같은 대상을 확인·쓰지 못하게 한다. 잠금용 연결(lock_pool)은 따로 둔다 — 같은 풀이면 잠금 대기가 쓰기 연결을
     다 잡아 멈출 수 있다. 트랜잭션을 열어 두지 않는다(xact lock이 아님): 트랜잭션 중인 연결이 있으면 다른 연결을 멈추는
     시험 서버(PGlite)가 있다. 잠금 순서는 문서 → 철로 고정한다 (교착 없게)"""
+    wait = LOCK_WAIT if wait is None else wait
     key = _lock_key(name)
-    deadline = time.monotonic() + LOCK_WAIT
+    deadline = time.monotonic() + wait
     stripe = _STRIPES[key % len(_STRIPES)]
-    if not stripe.acquire(timeout=LOCK_WAIT):
+    if not stripe.acquire(timeout=wait):
         raise LockBusy("잠금 대기 시간 초과")
     try:
         outer = getattr(_held, "conn", None)

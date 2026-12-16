@@ -1501,7 +1501,13 @@ promptfoo eval(`redteam27.yaml`, redteam 생성기·외부 생성 안 씀)이 **
 - `ops_signal`: 신호(vote·click·zero·requery). 👎 이유(200자)·👎 질문·0건 질의는 민감 — 저장소에만.
 - `judge_alert`: 주마다 한 번만 경보(같은 주를 다시 판정해도 감사·로그를 거듭 쓰지 않게).
 - `eval_feedback`: 사전 평가 후보의 관리자 판정(확인·거절, 확정 질의·정답 문서).
-- 보존: `ops_signal`·`answer_log`는 `SIGNAL_KEEP`(기본 180일) 지나면 앱 시작 때 지움. 철 일괄 삭제(`PURGE_TABLES`)에 `ops_signal`·`eval_feedback`의 그 철 행 포함.
+- 보존: `ops_signal`·`answer_log`는 `SIGNAL_KEEP`(기본 180일), `audit`은 1년(`AUDIT_KEEP`) 지나면 지움. 철 일괄 삭제(`PURGE_TABLES`)에 `ops_signal`·`eval_feedback`의 그 철 행 포함.
+- 보존 정리가 도는 때 (https://github.com/reddol18/docflow/issues/204, 2026-12-16 사용자 결정): ① 앱·워커가 시작할 때(`store.init_db`) ② **워커가 하루 한 번** — 워커의 `worker-prune` 스레드가 한 시간(`worker.PRUNE_CHECK_SECONDS`)마다 `store.prune_due`를 불러, 마지막 정리 뒤 24시간(`store.PRUNE_EVERY`)이 지났으면 `prune_audit`·`prune_signals`를 돌린다. 파드가 오래 살아도(배포·재시작이 없어도) 기한이 지난 👎 이유·0건 질의 글이 남지 않게. k8s CronJob은 쓰지 않는다.
+  - 마지막 정리 시각은 **DB**(`maint_run` 표, 이름 `prune`)에 둔다. 프로세스 메모리면 워커 파드마다·재시작마다 따로 세어 하루에 여러 번 돌거나 재시작 직후 시각을 잃는다. 시각 비교도 DB 시계(`clock_timestamp()`)로 해 파드 시계 차이를 타지 않는다. 시작 때 정리도 시각을 남긴다(배포 직후 워커가 같은 정리를 또 하지 않게).
+  - 워커가 여러 개여도 한 곳만: 이름 잠금 `store.named_lock("docflow-maint/prune", wait=0)`(프로세스 안 잠금 + Postgres 세션 advisory lock)을 **기다리지 않고** 한 번만 잡아 본다. 못 잡으면 다른 곳이 하는 중이라 건너뛰고, 잡은 곳이 잠금 안에서 시각을 다시 읽으므로 둘이 연달아 돌지 않는다.
+  - 실패: 예외는 워커 스레드 안에서 삼키고 서버 로그(`[error] [worker] 보존 정리`, traceback은 `errors.mask`)를 남긴다. 시각을 남기지 않았으므로 다음 주기(한 시간 뒤)에 다시 한다. 성공 로그는 지운 행 수만(`[worker] 보존 정리: 감사 n행, 신호·답 기록 n행 지움`) — 행 내용은 싣지 않는다.
+  - 남은 한계: 같은 답에 다시 투표하면 `ops_signal.ts`가 새로 바뀌어(`opseval.add_signal` `ON CONFLICT … ts = now()`) 그 이유 글의 보존이 다시 180일부터 시작된다. PG 백업·WAL 보존 기간은 배포 계층에서 아직 확인하지 않았다(지운 행이 백업에 더 남을 수 있음).
+  - 주기·기한은 상수(환경변수 없음, `SIGNAL_KEEP`만 예전처럼 환경변수). 시험 `tests/test_prune_periodic.py`(DB 없이 24시간 전·후, 잠금 못 잡으면 건너뜀, 실패해도 루프 계속)·`tests/test_prune_pg.py`(PGlite — 다른 연결이 쥔 advisory lock 시험은 PGlite가 연결 사이 잠금을 나누지 않아 건너뜀).
 
 **조건 3 — 칸별 운영 오류율** (`report.field_quality`, `/report`의 `quality`·`/report.csv` 끝 블록): 기간 안에 만든 문서(`documents.created_at`)를 기관·연도로 묶고, 칸마다 ① 오류율 = 사람이 그 칸을 고친 문서(값이 바뀐 `edits`, 검토·완료 뒤 수정 모두, 같은 문서는 한 번) / 문서, ② 표시 없이 고쳐진 비율 = 고칠 때 표시가 없던 칸을 고친 문서 / 문서. `_any`는 칸 하나라도. 기관은 납품 양식의 철 이름 규칙(`volume_id`의 `agency` 무리 — AI Hub 88은 생산기관코드 7자리), 안 맞으면 첫 `-` 앞. 연도는 문서 연도(`documents.year`). #11(검토 수정률·표본 검사 오류율)과 같은 리포트 화면에 표 하나로.
 

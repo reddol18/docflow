@@ -73,7 +73,7 @@
 - **표 채우기 막기:** 계정에 묶이지 않는 행(로그인 안 한 요청의 거절, 없는 계정·CSRF·시도 제한에 걸린 로그인 실패, OIDC 실패)은 누구나 무한히 만들 수 있다 → 프로세스마다 `AUDIT_ANON_MAX`행/60초(기본 30)까지만 쓰고, 넘쳐 버린 개수는 다음에 쓸 수 있을 때 `audit_suppressed`/`dropped`(`count`) 한 행으로 남긴다(서버 로그에도 한 줄, 요약을 못 쓰면 개수를 되돌려 다음 요약에). 기본값으로 1년 내내 넘쳐도 약 1,600만 행. 계정에 묶인 행은 계정별 시도 제한·잠금이 이미 묶고, 로그인한 사용자의 거절은 누구인지 남으므로 상한 밖이다.
 - **빠짐 막기:** GET이 아닌 경로 함수에는 `@auth.audit_as("행위")`를 붙인다. `tests/test_audit_routes.py`가 `app.routes`(include_router 안까지)를 돌며 표시 없는 변경 경로가 있으면 실패하고, `tests/test_audit_pg.py`가 변경 경로 전부를 로그인 없이 불러 행위 이름별 `rejected_401` 행을 확인한다. 성공 행은 처리 함수의 `audited()`가 남긴다 — 표시된 경로 함수가 같은 행위 이름으로 `audited()`·`audit_event`를 부르는지 `tests/test_audit_routes.py`가 소스(AST)로 확인한다(표시만 붙이고 감사를 빼먹지 못하게).
 - 감사 기록 저장이 실패해도 요청은 원래 결과대로 끝나고, 실패는 서버 로그에 남는다.
-- **보존:** `audit`은 1년 (2026-11-06 확정). 앱이 시작할 때마다(배포·재시작) 1년 지난 행을 지운다 (`store.prune_audit`).
+- **보존:** `audit`은 1년 (2026-11-06 확정). 앱이 시작할 때마다(배포·재시작)와 워커가 하루 한 번(마지막 정리 뒤 24시간, 여러 워커 중 한 곳만 — docs/design.md 운영 평가 '보존 정리가 도는 때') 1년 지난 행을 지운다 (`store.prune_audit`).
 - **납품 후 삭제 범위:** 쪽 이미지·OCR 결과·색인(`documents`)·벡터·`edits`(원문 값이 있음)·`events`는 지운다. `audit`은 원문 값이 없어 보존 기간까지 남긴다(누가 언제 무엇을 했는지는 납품 뒤에도 확인할 수 있어야 하므로).
 
 ### LLM 입력 경계·로그에 남는 원문 (https://github.com/reddol18/docflow/issues/27)
@@ -103,7 +103,7 @@ OCR 텍스트·색인 값에 심어진 문장이 추출과 검색 답변을 조�
 | uvicorn 접근 로그 | 없음 — 질의 문자열을 뗀다 | 앱이 불러올 때 `uvicorn.access` 로거에 필터(`errors.AccessLogNoQuery`)를 건다: 모든 요청에서 `?` 뒤를 `?…`로. 접근 로그 자체(클라이언트·메서드·경로·상태)는 남는다. 검색·질문 질의는 **URL이 아니라 요청 본문**(`POST /search`·`POST /ask` JSON, https://github.com/reddol18/docflow/issues/131)이라 브라우저 기록·앞단 프록시·인그레스 접근 로그에도 남지 않는다. 검색 화면 주소도 질의를 싣지 않는다(예전 `/search?q=…` 바로 검색은 뺌). 옛 `GET /search?q=`·`GET /ask?q=`는 한 판만 남기고(쓰면 `[deprecated]` 경고 줄 — 사용자 id만, 질의 글 없음) 다음 판에서 지운다 — 그동안 옛 경로를 부르는 쪽의 질의는 앞단 로그에 남을 수 있다 |
 | 감사 `search`·`ask` 행 | 없음 | POST라 변경 경로처럼 감사 행을 남긴다: 질의 글자 수(`q_len`)·`k`·결과 수(`hits`)·대기 여부(`queued`)만 |
 | 추적 (https://github.com/reddol18/docflow/issues/23 Phoenix, `app/tracing.py`) | 없음 | `TRACE_OTLP_ENDPOINT`가 있을 때만 켠다(고객 환경 안 주소만). LLM span에는 여섯 항목(모델·지시문 버전·토큰·비용·지연·입력 문서 id)과 호출 종류, 노드 span에는 이름·철·문서 id·지연·예외 종류만 (철·문서 id는 그대로 실린다 — events·URL과 같은 식별자). 두 겹: OpenInference 계측 설정이 입력·출력·메시지·이미지·임베딩 글자를 숨기고, 내보내기 직전 허용 목록이 다시 거른다(허용 속성만, metadata는 허용 키만, 예외는 종류만 — 메시지·스택·상태 설명은 버림). 허용 목록 없이 계측 설정만이면 예외 메시지(SDK 오류 응답·노드 예외)로 원문이 샌다(시험으로 확인) |
-| 운영 평가 신호 `ops_signal` (https://github.com/reddol18/docflow/issues/23 조건 4) | 👎 이유(200자)·👎 받은 질문·결과 0건 질의 | 민감으로 다룬다: **저장소에만** (DB, 관리자 후보 확인 화면). 감사에는 종류·👍/👎·글자 수·순위만, 서버 로그·추적·리포트·내보내기에 없음. `SIGNAL_KEEP`(기본 180일) 지나면 앱 시작 때 지움, 철 일괄 삭제 때 그 철 클릭 신호도 지움 |
+| 운영 평가 신호 `ops_signal` (https://github.com/reddol18/docflow/issues/23 조건 4) | 👎 이유(200자)·👎 받은 질문·결과 0건 질의 | 민감으로 다룬다: **저장소에만** (DB, 관리자 후보 확인 화면). 감사에는 종류·👍/👎·글자 수·순위만, 서버 로그·추적·리포트·내보내기에 없음. `SIGNAL_KEEP`(기본 180일) 지나면 앱 시작 때와 워커가 하루 한 번 지움, 철 일괄 삭제 때 그 철 클릭 신호도 지움 |
 | 표본 심판 `answer_log`·Phoenix 점수 (조건 5) | 없음 | 답 id·사용자 id·표본 여부·점수·심판 모델·지시문 판만. 심판 호출 span은 다른 LLM span과 같은 허용 목록, Phoenix 점수(`/v1/span_annotations`)는 span id·이름(`faithfulness`)·점수·pass/fail만. 심판 응답(진술·이유 글)은 버린다 |
 | 사전 평가 내보내기 `/feedback/export.jsonl` (조건 6) | 관리자가 확인한 질의 글 | 고객 환경 안 사전 평가용 (밖으로는 리포트의 집계 수치만). #20 질의 세트 칸(id·type·q·relevant·answer·must_cite·checked)만 — 👎 이유·문서 본문·다른 칸 값 없음 |
 
