@@ -37,6 +37,8 @@ JSON 한 줄을 덧붙인다 — 시각·브랜치·커밋·커밋 안 된 변�
 - 잠금: git 공통 폴더 안 check.lock — 모든 worktree(와 deploy.ps1 안의 check)가 한 번에 하나만 돈다. 이미 돌고 있으면
   '다른 check가 돌고 있어 기다립니다 (PID, 시작 시각, worktree)' 한 줄을 보이고 최대 30분 기다린다(넘으면 실패). 잠금의 PID가 죽었으면
   풀고 진행. 정상·예외·Ctrl+C 종료 모두 finally에서 푼다.
+- pytest의 시험용 PGlite는 빈 포트에 띄운다(https://github.com/reddol18/docflow/issues/185, Start-TestPg). 잠금은 같은 저장소의
+  worktree끼리만 막으므로, 끊긴 check가 남긴 PGlite·손으로 띄운 PGlite·다른 클론과도 부딪히지 않게. 남이 먼저 잡으면 다른 포트로 다시.
 - pytest 실패가 tests/flaky.txt 안 시험뿐이면 그 시험만 한 번 다시 돌리고, 요약 표 pytest 칸과 실행 기록 reruns에 남긴다.
 #>
 param(
@@ -179,17 +181,18 @@ try {
     Step "pytest" $true {
         $pg = $null
         if ($Skip -notcontains "pg") {
-            # 실제 Postgres 엔진(PGlite, WASM)을 잠깐 띄워 리포트 SQL 시험을 돌린다
-            $port = 55432
-            $pg = Start-Process -PassThru -WindowStyle Hidden npx.cmd -ArgumentList @(
-                "-y", "-p", "@electric-sql/pglite@$($V.pglite)", "-p", "@electric-sql/pglite-socket@$($V.pgliteSocket)",
-                "pglite-server", "--port=$port", "--max-connections=4")
-            $ready = $false
-            for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
-                try { $c = [Net.Sockets.TcpClient]::new("127.0.0.1", $port); $c.Close(); $ready = $true } catch { Start-Sleep -Milliseconds 500 }
+            # 실제 Postgres 엔진(PGlite, WASM)을 잠깐 띄워 리포트 SQL 시험을 돌린다. 포트는 고정하지 않고 빈 포트를 고른다
+            # (https://github.com/reddol18/docflow/issues/185) — 남은 PGlite·손으로 띄운 PGlite·다른 클론과 부딪히지 않게.
+            # 고른 뒤 남이 먼저 잡으면 다른 포트로 다시 (Start-TestPg, scripts/lib/check_env.ps1)
+            $started = Start-TestPg -Starter {
+                param($port)
+                Start-Process -PassThru -WindowStyle Hidden npx.cmd -ArgumentList @(
+                    "-y", "-p", "@electric-sql/pglite@$($V.pglite)", "-p", "@electric-sql/pglite-socket@$($V.pgliteSocket)",
+                    "pglite-server", "--port=$port", "--max-connections=4")
             }
-            if (-not $ready) { throw "PGlite가 뜨지 않음" }
-            $env:TEST_PG_URL = "postgresql://postgres@127.0.0.1:$port/postgres?sslmode=disable"
+            $pg = $started.process
+            Write-Host "PGlite: 127.0.0.1:$($started.port) (시도 $($started.attempts)번)"
+            $env:TEST_PG_URL = $started.url
             $env:TEST_PG_NO_PREPARE = "1"  # PGlite 소켓 서버는 prepared statement 재사용에 약하다
         }
         $code = 1
@@ -206,7 +209,7 @@ try {
             if ($code -eq 5) { Write-Host "(모은 시험 없음 — 통과로 본다)"; $code = 0 }
         } finally {
             Remove-Item Env:TEST_PG_URL, Env:TEST_PG_NO_PREPARE -ErrorAction SilentlyContinue
-            if ($pg) { taskkill /T /F /PID $pg.Id 2>$null | Out-Null }
+            Stop-TestPg $pg  # 시험이 실패·예외로 끝나도 PGlite(자식 node 포함)를 끝낸다
             $global:LASTEXITCODE = $code  # taskkill의 종료 코드가 시험 결과를 덮지 않게
         }
     }

@@ -241,3 +241,66 @@ def test_internal_and_list_unchanged():
     tail = [(3000, [(200, "수신처 : 가상가과장, 가상나과장", 1200)])]
     d = page(HEAD + [(800, [(200, "수신", 160), (450, "수신처 참조", 300)])] + TITLE + tail)
     assert layout.fix_recipient(d, "수신처 참조") == ("가상가과장, 가상나과장", "목록")
+
+
+def test_misread_title_end_line_not_appended():
+    """제목 끝말이 OCR에서 자모 하나 틀리게 읽혀도('회신'→'화신', '신청'→'신정') 제목 줄로 보고 붙이지 않는다
+    (https://github.com/reddol18/docflow/issues/188 — 합성 table1990에서 '잘림'이 제목 줄을 붙인 꼴)"""
+    addr = (800, [(200, "수신", 160), (450, "주식회사 가상유통 대표 가상인", 600)])
+    for line in ["가상점용허가 신정에 대한 화신", "가상 사업 승인 신정", "가상 자료 협조 제츨", "가상 결과 통부",
+                 "가상 사업 관련 자료 송부 요정"]:
+        d = doc([addr, (880, [(450, line, 700)])])
+        assert layout.rule_recipient(d) == "주식회사 가상유통 대표 가상인", line
+        assert layout.fix_recipient(d, "주식회사 가상유통 대표 가상인") == ("주식회사 가상유통 대표 가상인", "")
+        assert layout.fix_recipient(d, "주식회사 가상유통") == ("주식회사 가상유통 대표 가상인", "잘림")
+    f = layout.title_end_misread
+    assert f("가상 요청에 대한 화신") and f("가상 허가 신정") and f("가상 결과 보구") and f("가상 처리에 관한 화신")
+    assert not f("가상 허가 회신")  # 바르게 읽힌 끝말은 TITLE_END가 맡는다 (자모 0개 차이)
+    assert not f("가상 서류 제츨")  # 제목 표지·다른 끝말이 없으면 오독 규칙을 쓰지 않는다
+
+
+MISREAD_OK_ENDS = ["시청", "의회", "의료", "교수", "교구", "교무", "보호", "보조", "제철", "통제", "성인", "승원"]
+
+
+def test_misread_rule_keeps_normal_recipient_values():
+    """정상 수신 끝말은 오독 규칙에 걸리지 않고 그대로 이어 붙인다 (PR 239 리뷰).
+    - 글자 하나만 다른 끝말('통신'·'회사'·'처장'·'의원'·'교육'·'제주')은 자모로 둘 이상 다르다
+    - 자모 하나만 다른 끝말('시청'·'의회'·'교수'·'제철'…)도 띄어 쓴 두 낱말 줄에서 제목 표지가 없으면 걸리지 않는다
+    - 상호 표지 줄도 건드리지 않는다"""
+    f = layout.title_end_misread
+    for v in ["가상 정보통신", "가상 회사", "가상시 기획처장", "가상시의회 의원", "가상시 교육", "가상도 제주", "가상제철",
+              "가상동 12-3", "가상아파트 101호", "가상 대표", "가상북도 가상시청", "가상대학교 가상학과 교수",
+              "가상시 신천"] + [f"가상 {e}" for e in MISREAD_OK_ENDS]:
+        assert not f(v) and not layout.title_or_body(v), v
+    # 예외 목록은 제목 표지가 있어도 막지 않는다 (보조 장치)
+    for e in MISREAD_OK_ENDS:
+        assert not f(f"가상 허가 관련 {e}"), e
+    addr = (800, [(200, "수신", 160), (450, "가상시 가상동 7-1", 400)])
+    for nxt in ["가상 정보통신", "가상시의회 의원", "가상제철", "(주)가상 상사 제철", "가상시 의회", "가상 제철",
+                "가상대학교 가상학과 교수"] + [f"가상 {e}" for e in MISREAD_OK_ENDS]:
+        d = doc([addr, (880, [(450, nxt, 500)])])
+        assert layout.rule_recipient(d) == f"가상시 가상동 7-1 {nxt}", nxt
+    assert not layout.title_or_body("(주)가상 정밀 제철")
+
+
+BOUNDARY_OK_LINES = ["가상시 민원처리과 김승민", "가상폐기물처리 대표 김승진", "가상시 건축허가과 주무관 김신정",
+                     "가상시 민원안내센터 김신성", "가상시 인허가과 이교보", "가상대학교 부속병원 원장 김신성",
+                     "가상교통 지원센터 이신창", "가상정보 고등학교 교장 박승일", "가상협회 신천지부 김승진",
+                     "가상대학교 부속병원 원장 가상인"]
+
+
+def test_misread_rule_word_boundaries():
+    """끝말·표지에 낱말 경계 (PR 239 2차 리뷰).
+    - 사람 이름 끝('김승민'의 '승민', '가상인'의 '상인')은 끝말이 아니다 — 두 글자 낱말이어야
+    - 띄어쓰기를 넘는 표지('대학교 부속'→'교부', '가상교통 지원'→'통지', '가상정보 고등학교'→'보고', '가상협회 신천지부'→'회신')와
+      부서명 안의 낱말('민원처리과'·'건축허가과'·'인허가과'·'민원안내센터')은 표지가 아니다"""
+    f = layout.title_end_misread
+    for v in BOUNDARY_OK_LINES + ["가상 교부금 담당 김승진", "가상에 대한민국 회진", "가상시 관련부서 신정"]:
+        assert not f(v) and not layout.title_or_body(v), v
+    addr = (800, [(200, "수신", 160), (450, "가상시 가상동 7-1", 400)])
+    for nxt in BOUNDARY_OK_LINES:
+        d = doc([addr, (880, [(450, nxt, 700)])])
+        assert layout.rule_recipient(d) == f"가상시 가상동 7-1 {nxt}", nxt
+    # 실제 사례 꼴은 띄어 썼든 붙여 썼든 계속 막는다
+    for v in ["가상점용허가 신정에 대한 화신", "가상허가신정에대한화신", "가상 허가 신정에관한 화신"]:
+        assert f(v) and layout.title_or_body(v), v
