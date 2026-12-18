@@ -487,6 +487,10 @@ ssh user@mac "PATH=/usr/local/bin:`$PATH kubectl get secret keycloak-realm-secre
 ## 개발 절차
 
 - 로컬 검사: `.\scripts\check.ps1` — 끝에 나오는 요약을 PR '테스트' 칸에 붙인다 (클라우드 CI 없음).
+  - **check·npm은 컨트롤러만, 한 번에 하나** (W51 회고 규칙 A, https://github.com/reddol18/docflow/issues/246): 서브에이전트는 `check.ps1`·`npm ci`·`npx`를 돌리지 않는다.
+    check의 frontend 단계는 worktree `frontend/node_modules/.bin`의 `next`·`tsc`·`eslint`만 부르고(npx를 거치지 않음), 하나라도 없으면 깔지도 공용 npx 캐시로 넘어가지도 않고 바로 실패하며 고칠 명령(frontend 폴더에서 `npx -y npm@<frontend/Dockerfile NPM_VERSION> ci`)을 보인다.
+    `scripts/new_worktree.ps1`은 기본으로 frontend `npm ci`까지 하고, `-NoNpm`이면 끝에 그 명령을 한 줄 안내한다.
+  - check 잠금(git 공통 폴더 `check.lock`)은 기다린 순서대로 차례를 준다 — 기다리는 check는 옆 `check.queue` 폴더에 번호표를 둔다(죽은 PID의 번호표는 치움, 시간 초과·Ctrl+C에도 자기 번호표를 지움). 도우미는 `scripts/lib/check_env.ps1`.
 - **맥 원격 명령은 `scripts/lib/remote.ps1`로만** (https://github.com/reddol18/docflow/issues/117, W46 회고 규칙 B): 스크립트는 이 파일을 dot-source하고 `Invoke-Mac`(sh 스크립트, `-Stdin`·`-Stream`·`-TimeoutSec`·`-FailMessage`·`-AllowFail`)·`Copy-ToMac`·`Copy-FromMac`만 쓴다 — `ssh`·`scp` 직접 호출 금지(`tests/test_remote_helper.py`가 PowerShell AST로 막는다. 꼭 필요하면 그 줄 끝에 `# remote-ok: <이유>`).
   스크립트는 base64로 넘겨 PowerShell 5.1이 큰따옴표를 지우는 문제가 없고, ssh 옵션(접속 5초·살아 있음 10초×3)·전체 시간 제한(넘으면 ssh를 끊고 맥 쪽 프로세스 그룹에 TERM→KILL을 보낸 뒤 throw)·스크립트 풀기 실패는 종료 코드 97·BOM 없는 표준 입력이 한 곳에 있다. 손으로 맥 명령을 돌릴 때도 `. .\scripts\lib\remote.ps1; Invoke-Mac -Mac $env:DOCFLOW_MAC -Script '...'`.
 - 검사 도구·이미지 고정 (https://github.com/reddol18/docflow/issues/46): gitleaks·osv-scanner·trivy의 버전과 플랫폼별 SHA256(받는 자산·풀린 실행 파일)은 `scripts/tool_pins.txt` 한 곳에 둔다.
