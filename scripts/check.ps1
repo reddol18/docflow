@@ -7,7 +7,7 @@ https://github.com/reddol18/docflow/issues/24 , https://github.com/reddol18/docf
   .\scripts\check.ps1 -Skip frontend,pg
 
 검사                                   막음(실패 시 종료 코드 1)
-  frontend   이미지 npm(Dockerfile ARG NPM_VERSION)으로 lock 확인 → npm ci(없을 때) → next typegen → tsc → eslint → node --test(tls-proxy·sso)  예
+  frontend   worktree node_modules/.bin(next·tsc·eslint) 확인 → 이미지 npm(Dockerfile ARG NPM_VERSION)으로 lock 확인 → next typegen → tsc → eslint → node --test(tls-proxy·sso)  예
   ruff       보안 규칙(S) 포함                 예
   lock       requirements.txt 판이 lock과 같은지·해시 있는지  예
   pytest     실제 Postgres(PGlite) 시험 포함  예
@@ -16,7 +16,10 @@ https://github.com/reddol18/docflow/issues/24 , https://github.com/reddol18/docf
   semgrep    정적 분석 (OWASP·Python·TS)       예
   trivy      k8s·Dockerfile 설정 (HIGH 이상)   예 (issues/29부터)
 
-필요한 것: node(npx), uv(uvx). gitleaks·osv-scanner·trivy는 처음에 받아 %LOCALAPPDATA%\docflow-tools에 두고
+필요한 것: node(npx), uv(uvx), worktree의 frontend/node_modules — check는 깔지 않는다. 없거나 불완전(.bin에 next·tsc·eslint 중
+하나라도 없음)하면 frontend 단계가 공용 npx 캐시로 넘어가지 않고 바로 실패하며 고칠 명령(frontend 폴더에서 npx -y npm@<NPM_VERSION> ci)을
+보인다. 그 명령과 check 실행은 컨트롤러만, 한 번에 하나 (W51 회고 규칙 A, https://github.com/reddol18/docflow/issues/246 —
+서브에이전트는 check.ps1·npm ci·npx를 돌리지 않는다). next·tsc·eslint는 npx가 아니라 node_modules/.bin 경로로 부른다. gitleaks·osv-scanner·trivy는 처음에 받아 %LOCALAPPDATA%\docflow-tools에 두고
 scripts/tool_pins.txt에 고정한 SHA256으로 확인한다 — 받을 때 자산, 부를 때마다 실행 파일. 다르면 실행하지 않고 그 검사 실패
 (https://github.com/reddol18/docflow/issues/46).
 끝에 PR 본문 '테스트' 칸에 붙일 요약을 출력한다.
@@ -37,6 +40,9 @@ JSON 한 줄을 덧붙인다 — 시각·브랜치·커밋·커밋 안 된 변�
 - 잠금: git 공통 폴더 안 check.lock — 모든 worktree(와 deploy.ps1 안의 check)가 한 번에 하나만 돈다. 이미 돌고 있으면
   '다른 check가 돌고 있어 기다립니다 (PID, 시작 시각, worktree)' 한 줄을 보이고 최대 30분 기다린다(넘으면 실패). 잠금의 PID가 죽었으면
   풀고 진행. 정상·예외·Ctrl+C 종료 모두 finally에서 푼다.
+  기다리는 check는 잠금 옆 check.queue 폴더에 번호표(<UTC ticks>-<PID>)를 두고 기다린 순서대로 잡는다(https://github.com/reddol18/docflow/issues/246) —
+  앞에 기다리는 check가 있으면 'check 대기열에서 차례를 기다립니다 (앞에 N개, 맨 앞 PID)' 한 줄. 죽은 PID의 번호표는 치우고,
+  시간 초과·예외·Ctrl+C에도 자기 번호표를 지운다.
 - pytest의 시험용 PGlite는 빈 포트에 띄운다(https://github.com/reddol18/docflow/issues/185, Start-TestPg). 잠금은 같은 저장소의
   worktree끼리만 막으므로, 끊긴 check가 남긴 PGlite·손으로 띄운 PGlite·다른 클론과도 부딪히지 않게. 남이 먼저 잡으면 다른 포트로 다시.
 - pytest 실패가 tests/flaky.txt 안 시험뿐이면 그 시험만 한 번 다시 돌리고, 요약 표 pytest 칸과 실행 기록 reruns에 남긴다.
@@ -145,12 +151,16 @@ try {
     Step "frontend" $true {
         Push-Location frontend
         try {
-            # 맨 먼저: 프런트 이미지의 npm 판으로 'npm ci'가 lock을 받는지 — npm 판마다 lock 검사가 달라 이 PC의 npm(11.6.2)은
+            # 의존성 확인(아래) 다음 lock 확인: 프런트 이미지의 npm 판으로 'npm ci'가 lock을 받는지 — npm 판마다 lock 검사가 달라 이 PC의 npm(11.6.2)은
             # 통과하고 이미지 빌드만 실패한 적이 있다 (https://github.com/reddol18/docflow/issues/48). 판은 frontend/Dockerfile의
             # ARG NPM_VERSION 한 곳(빌드가 이미지 npm과 같은지 확인한다), package.json devEngines도 같아야 한다.
             # --dry-run: node_modules·lock을 건드리지 않는다(2026-11-10 확인). 이미지와 같은 플랫폼(linux x64 musl)으로 푼다
-            $npmVer = [regex]::Match((Get-Content -Raw -Encoding UTF8 Dockerfile), '(?m)^ARG NPM_VERSION=([0-9]+\.[0-9]+\.[0-9]+)\s*$').Groups[1].Value
+            $npmVer = Get-FrontendNpmVersion (Get-Location).Path
             if (-not $npmVer) { Write-Host "frontend/Dockerfile에서 ARG NPM_VERSION=<판>을 읽지 못함" -ForegroundColor Red; $global:LASTEXITCODE = 1; return }
+            # worktree 안 의존성만 (https://github.com/reddol18/docflow/issues/246, W51 회고 규칙 A): node_modules/.bin에 next·tsc·eslint가
+            # 없으면 공용 npx 캐시로 넘어가지 않고 여기서 멈춘다 — 깔지도 않는다(npm ci는 컨트롤러가, 한 번에 하나). 네트워크 전에 본다
+            $fe = Test-FrontendDeps -FrontendDir (Get-Location).Path -NpmVersion $npmVer
+            if (-not $fe.ok) { Write-Host $fe.message -ForegroundColor Red; $global:LASTEXITCODE = 1; return }
             $devEng = (Get-Content -Raw -Encoding UTF8 package.json | ConvertFrom-Json).devEngines.packageManager
             if (-not $devEng -or $devEng.name -ne "npm" -or $devEng.version -ne $npmVer) {
                 Write-Host "frontend/package.json devEngines.packageManager가 npm $npmVer(Dockerfile)과 다름" -ForegroundColor Red; $global:LASTEXITCODE = 1; return
@@ -165,10 +175,10 @@ try {
                 $global:LASTEXITCODE = $lockCode; return
             }
             Write-Host "lock 확인: npm $npmVer ci (linux x64 musl) 통과"
-            if (-not (Test-Path node_modules)) { npm ci; if ($LASTEXITCODE) { return } }
-            npx next typegen | Out-Null; if ($LASTEXITCODE) { return }
-            npx tsc --noEmit; if ($LASTEXITCODE) { return }
-            npx eslint src; if ($LASTEXITCODE) { return }
+            # npx가 아니라 worktree의 실행 파일 경로로 부른다 — 캐시로 넘어갈 길이 없다
+            & $fe.bin.next typegen | Out-Null; if ($LASTEXITCODE) { return }
+            & $fe.bin.tsc --noEmit; if ($LASTEXITCODE) { return }
+            & $fe.bin.eslint src; if ($LASTEXITCODE) { return }
             node --test tls-proxy.test.mjs src/lib/sso.test.mjs src/lib/readonly.test.mjs  # 읽기 전용 공개에서 막는 요청 (https://github.com/reddol18/docflow/issues/131), web 파드 TLS 종단 (https://github.com/reddol18/docflow/issues/48), 로그인 SSO 버튼 판단 (https://github.com/reddol18/docflow/issues/39)
         } finally { Pop-Location }
     }

@@ -5,7 +5,11 @@ scripts/lib/check_env.ps1(scripts/check.ps1·scripts/new_worktree.ps1이 점 소
 1. check 잠금(git 공통 폴더 check.lock): 기다림 한 줄·죽은 PID 정리·PID 재사용·시간 초과·예외에도 풀기
 2. 불안정 시험 목록 tests/flaky.txt: 파싱(URL 없는 줄 오류)·재실행 판정(목록 안만 실패 → 한 번 재실행, 목록 밖 섞임 → 실패),
    가짜 pytest(lastfailed를 쓰는 scriptblock)로 Invoke-PytestWithFlakyRerun 전체 흐름, 진짜 pytest 캐시 lastfailed 형식
+1b. check 대기열(check.queue 번호표, https://github.com/reddol18/docflow/issues/246): 세 프로세스 시차 대기 → 시작 순서 = 대기 순서,
+   죽은 PID 번호표 치움, 맨 앞이 아니면 잡지 않음, 시간 초과·예외에도 자기 번호표 지움
 3. 디스크 여유 기준(DOCFLOW_MIN_FREE_GB)을 높이면 멈춤 — new_worktree.ps1은 실제로 돌려 git을 부르기 전에 멈추는지 본다
+5. frontend 의존성은 worktree 안만(issues/246): Test-FrontendDeps 판단, check.ps1 frontend Step 본문만 꺼내 가짜 npx·npm·node로 돌려
+   node_modules 없으면 안내와 함께 실패·npx 호출 0, 있으면 .bin 경로로 next·tsc·eslint
 scripts/check.ps1 전체는 여기서 돌리지 않는다(검사 안에서 검사를 부르면 잠금을 기다린다) — 순서·finally는 정적으로 본다.
 두 worktree 동시 실행 실측은 PR 본문에 붙인다.
 """
@@ -145,6 +149,92 @@ def test_released_on_exception_and_others_lock_untouched(lock):
     code, out = ps(f"$l = Enter-CheckLock -LockPath '{lock}'; Set-Content '{lock}' '{{\"pid\": 4, \"startedAt\": \"x\"}}'; "
                    f"Exit-CheckLock $l; \"EXISTS=$(Test-Path '{lock}')\"")
     assert code == 0 and "EXISTS=True" in out and "다른 실행의 것으로 바뀌어 있어 두고 끝냄" in out, out
+
+
+# ---------- 1b. check 대기열 (https://github.com/reddol18/docflow/issues/246) ----------
+
+def tickets(lock):
+    q = lock.parent / "check.queue"
+    return sorted(p.name for p in q.iterdir()) if q.exists() else []
+
+
+def test_acquire_leaves_no_ticket(lock):
+    q = lock.parent / "check.queue"
+    code, out = ps(f"$l = Enter-CheckLock -LockPath '{lock}'; \"Q=$(@(Get-ChildItem '{q}').Count)\"; Exit-CheckLock $l")
+    assert code == 0 and "Q=0" in out, out  # 쥐면 번호표를 지운다 — 다음 사람이 맨 앞
+    assert tickets(lock) == []
+
+
+def test_queue_order_equals_wait_order(lock, tmp_path):
+    # 쥔 쪽(holder)이 잠금을 쥔 동안 세 프로세스를 시차를 두고 기다리게 한다. 늦게 온 쪽일수록 더 자주 들여다보게(PollMs를 짧게) 해서
+    # 번호표가 없으면(예전 CreateNew 경쟁) 늦게 온 쪽이 앞지르기 쉽게 만든다 → 시작 순서 = 대기 순서여야 한다
+    order = tmp_path / "order.txt"
+    holder = hold(lock, 120)  # 잠금을 쥐고 놓지 않는다 — 아래에서 직접 끝낸다
+    procs = []
+    try:
+        for i, (name, poll) in enumerate((("P1", 1500), ("P2", 400), ("P3", 100))):
+            code = (f"$l = Enter-CheckLock -LockPath '{lock}' -Worktree '{name}' -TimeoutSec 120 -PollMs {poll}; "
+                    f"Add-Content -Encoding ASCII '{order}' '{name}'; Start-Sleep -Milliseconds 700; Exit-CheckLock $l")
+            procs.append(subprocess.Popen(_cmd(code), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                          env=_env()))
+            for _ in range(300):  # 그 프로세스의 번호표가 생길 때까지 (= 기다리기 시작)
+                if len(tickets(lock)) == i + 1:
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError(f"{name}의 번호표가 30초 안에 생기지 않음: {tickets(lock)}")
+            time.sleep(0.3)
+        assert [t.split("-")[1] for t in tickets(lock)] == [str(p.pid) for p in procs]  # 번호표 순서 = 시작 순서
+        holder.kill()  # 쥔 쪽이 죽음 → 맨 앞(P1)이 낡은 잠금을 풀고 잡는다
+        outs = [p.communicate(timeout=120)[0].decode("utf-8", "replace") for p in procs]
+    finally:
+        holder.kill()
+        for p in procs:
+            p.kill()
+    assert all(p.returncode == 0 for p in procs), outs
+    assert order.read_text(encoding="ascii").split() == ["P1", "P2", "P3"], outs
+    assert "check 대기열에서 차례를 기다립니다 (앞에 2개, 맨 앞 PID " in outs[2]
+    assert tickets(lock) == [] and not lock.exists()
+
+
+def test_dead_pid_ticket_is_cleared(lock):
+    q = lock.parent / "check.queue"
+    q.mkdir()
+    dead = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True).stdout.strip()
+    stale = q / f"{1:020d}-{dead}"  # 아주 오래된 번호표 — 맨 앞
+    stale.write_text(json.dumps({"pid": int(dead), "procStart": ""}))
+    code, out = ps(f"$l = Enter-CheckLock -LockPath '{lock}' -TimeoutSec 5 -PollMs 200; \"GOT waited=$($l.waitedSec)\"; Exit-CheckLock $l")
+    assert code == 0, out
+    assert f"check 대기열 정리: PID {dead}가 이미 끝남 — 그 번호표({stale.name})를 치움" in out
+    assert "GOT waited=0" in out and "차례를 기다립니다" not in out
+    assert tickets(lock) == []
+
+
+def test_live_ticket_ahead_blocks_then_times_out_and_removes_own_ticket(lock):
+    q = lock.parent / "check.queue"
+    q.mkdir()
+    # 살아 있는 앞사람(이 시험 프로세스, 시작 시각 비움 = 시작 시각으로 구별 안 함)
+    ahead = q / f"{1:020d}-{os.getpid()}"
+    ahead.write_text(json.dumps({"pid": os.getpid(), "procStart": ""}))
+    code, out = ps(f"Enter-CheckLock -LockPath '{lock}' -TimeoutSec 2 -PollMs 200 | Out-Null; 'GOT'")
+    assert code != 0 and "GOT" not in out
+    assert not lock.exists()  # 맨 앞이 아니면 잠금이 비어 있어도 잡지 않는다
+    assert out.count("check 대기열에서 차례를 기다립니다 (앞에 1개, 맨 앞 PID " + str(os.getpid()) + ")") == 1, out
+    assert "!! 다른 check가 2초 넘게 끝나지 않아 멈춥니다 — check 대기열 앞에 1개" in out
+    assert tickets(lock) == [ahead.name]  # 시간 초과에도 자기 번호표는 지웠다 (앞사람 것은 그대로)
+
+
+def test_ticket_removed_on_exception(lock):
+    holder = hold(lock, 60)
+    try:
+        # 기다리는 중 예외(Ctrl+C도 같은 finally 경로) — 잠금을 읽는 함수를 던지게 바꾼다
+        code, out = ps(f"function Read-CheckLock([string]$LockPath) {{ throw 'boom-wait' }}; "
+                       f"try {{ Enter-CheckLock -LockPath '{lock}' -TimeoutSec 20 -PollMs 100 | Out-Null; 'NOTHROW' }} "
+                       "catch { \"ERR=$_\" }")
+    finally:
+        holder.kill()
+    assert code == 0 and "ERR=boom-wait" in out and "NOTHROW" not in out, out
+    assert tickets(lock) == []
 
 
 def test_lock_path_is_in_git_common_dir():
@@ -515,3 +605,113 @@ def test_new_worktree_defaults():
     assert disk < text.index("git -C $repo fetch origin") < text.index("git -C $repo worktree add --no-track -b $Branch $Path $Base")
     assert text.index("worktree add") < text.index("npm ci --no-audit --no-fund")
     assert '"wt\\$Name"' in text  # 본 저장소 옆 wt\<이름>
+
+
+# ---------- 5. frontend 의존성은 worktree 안만 (https://github.com/reddol18/docflow/issues/246) ----------
+
+NPM_VER = re.search(r"(?m)^ARG NPM_VERSION=(\d+\.\d+\.\d+)\s*$", (ROOT / "frontend" / "Dockerfile").read_text(encoding="utf-8")).group(1)
+
+
+def frontend_deps(d, ver=NPM_VER):
+    code, out = ps(f"$r = Test-FrontendDeps -FrontendDir '{d}' -NpmVersion '{ver}'; "
+                   "'RESULT=' + (ConvertTo-Json -Compress -Depth 3 -InputObject ([ordered]@{ ok = $r.ok; missing = @($r.missing); "
+                   "bin = $r.bin; message = $r.message }))")
+    assert code == 0, out
+    return result(out)
+
+
+def test_frontend_deps_missing_incomplete_complete(tmp_path):
+    fe = tmp_path / "frontend"
+    fe.mkdir()
+    r = frontend_deps(fe)
+    assert r["ok"] is False and as_list(r["missing"]) == ["next", "tsc", "eslint"]
+    assert r["message"].startswith("!! frontend/node_modules 없음 — 공용 npx 캐시로 넘어가지 않고 멈춥니다. 컨트롤러가 frontend 폴더에서 ")
+    assert f"`npx -y npm@{NPM_VER} ci`" in r["message"] and "issues/246" in r["message"]
+    b = fe / "node_modules" / ".bin"
+    b.mkdir(parents=True)
+    (b / "next.cmd").write_text("@exit /b 0\n")
+    (b / "tsc").write_text("#!/bin/sh\n")  # .cmd가 아닌 것(sh 스크립트)은 세지 않는다
+    r = frontend_deps(fe)
+    assert r["ok"] is False and as_list(r["missing"]) == ["tsc", "eslint"]
+    assert "frontend/node_modules 불완전 (.bin에 tsc, eslint 없음)" in r["message"]
+    (b / "tsc.cmd").write_text("@exit /b 0\n")
+    (b / "eslint.cmd").write_text("@exit /b 0\n")
+    r = frontend_deps(fe)
+    assert r["ok"] is True and as_list(r["missing"]) == [] and r["message"] is None
+    assert {k: Path(v) for k, v in r["bin"].items()} == {n: b / f"{n}.cmd" for n in ("next", "tsc", "eslint")}
+
+
+def test_frontend_npm_version_and_hint():
+    code, out = ps(f"'RESULT=' + (ConvertTo-Json -Compress -InputObject @((Get-FrontendNpmVersion '{ROOT / 'frontend'}'), "
+                   f"(Get-FrontendDepsHint '{NPM_VER}'), (Get-FrontendDepsHint ''), (Get-FrontendNpmVersion '{ROOT}')))")
+    assert code == 0, out
+    ver, hint, hint_unknown, none = result(out)
+    assert ver == NPM_VER
+    assert hint == f"frontend node_modules 없음 — check 전에 컨트롤러가 frontend에서 `npx -y npm@{NPM_VER} ci`"
+    assert hint_unknown.endswith("`npx -y npm@<판> ci`") and none == ""
+
+
+FAKE_CMD = '@>>"{log}" echo %~n0 %*\r\n@exit /b 0\r\n'  # 맞붙은 숫자 인자가 리디렉션으로 읽히지 않게 >>를 앞에
+
+
+def run_frontend_step(tmp_path, with_deps):
+    """check.ps1의 frontend Step 본문만 꺼내 가짜 작업 폴더에서 돌린다 (check.ps1 전체·진짜 npm/npx/node는 부르지 않는다).
+    PATH 앞에 가짜 npx·npm·node(.cmd)를 두어 무엇이 불렸는지 기록한다"""
+    work = tmp_path / "work"
+    fe = work / "frontend"
+    fe.mkdir(parents=True)
+    shutil.copy(ROOT / "frontend" / "Dockerfile", fe / "Dockerfile")
+    shutil.copy(ROOT / "frontend" / "package.json", fe / "package.json")
+    fakes = tmp_path / "fakebin"
+    fakes.mkdir()
+    log = tmp_path / "calls.log"
+    for n in ("npx", "npm", "node"):
+        (fakes / f"{n}.cmd").write_text(FAKE_CMD.format(log=log), encoding="ascii")
+    if with_deps:
+        b = fe / "node_modules" / ".bin"
+        b.mkdir(parents=True)
+        for n in ("next", "tsc", "eslint"):
+            (b / f"{n}.cmd").write_text(FAKE_CMD.format(log=log), encoding="ascii")
+    code = (f"$t = $null; $e = $null; $ast = [System.Management.Automation.Language.Parser]::ParseFile('{CHECK}', [ref]$t, [ref]$e); "
+            "$step = $ast.Find({ param($a) $a -is [System.Management.Automation.Language.CommandAst] -and "
+            "$a.CommandElements.Count -ge 4 -and $a.CommandElements[0].Extent.Text -eq 'Step' -and "
+            "$a.CommandElements[1].Extent.Text -eq '\"frontend\"' }, $true); "
+            "$body = [scriptblock]::Create($step.CommandElements[3].ScriptBlock.EndBlock.Extent.Text); "
+            f"$env:PATH = '{fakes};' + $env:PATH; Set-Location '{work}'; $global:LASTEXITCODE = 0; "
+            "try { & $body } catch { \"THROW=$_\" }; \"CODE=$LASTEXITCODE\"")
+    rc, out = ps(code)
+    assert rc == 0, out
+    calls = log.read_text(encoding="ascii", errors="replace").splitlines() if log.exists() else []
+    return out, [c.strip() for c in calls]
+
+
+def test_check_frontend_step_without_deps_fails_with_fix_and_no_npx(tmp_path):
+    out, calls = run_frontend_step(tmp_path, with_deps=False)
+    assert "CODE=1" in out and "THROW=" not in out, out
+    assert "!! frontend/node_modules 없음 — 공용 npx 캐시로 넘어가지 않고 멈춥니다" in out and f"`npx -y npm@{NPM_VER} ci`" in out
+    assert calls == []  # npx·npm·node 한 번도 안 부름 (npx 캐시 접근 0, 자동 npm ci 없음)
+
+
+def test_check_frontend_step_with_deps_uses_worktree_bins(tmp_path):
+    out, calls = run_frontend_step(tmp_path, with_deps=True)
+    assert "CODE=0" in out and "THROW=" not in out, out
+    npx = [c for c in calls if c.startswith("npx ")]
+    assert len(npx) == 1 and npx[0].startswith(f"npx -y npm@{NPM_VER} ci --dry-run")  # lock 확인(이번 범위 밖)만 npx
+    assert "next typegen" in calls and "tsc --noEmit" in calls and "eslint src" in calls  # worktree .bin으로
+    assert not [c for c in calls if c.startswith("npm ")]  # 자동 npm ci 없음
+    assert [c for c in calls if c.startswith("node --test")]
+
+
+def test_check_ps1_frontend_no_npx_fallback_static():
+    text = CHECK.read_text(encoding="utf-8-sig")
+    step = text[text.index('Step "frontend"'):text.index('Step "ruff"')]
+    for bad in ("npx next", "npx tsc", "npx eslint", "npm ci;", "Test-Path node_modules"):
+        assert bad not in step, bad
+    assert step.index("Test-FrontendDeps") < step.index("npx -y npm@$npmVer ci --dry-run")  # 네트워크 전에
+    assert "& $fe.bin.next typegen" in step and "& $fe.bin.tsc --noEmit" in step and "& $fe.bin.eslint src" in step
+
+
+def test_new_worktree_nonpm_prints_hint_static():
+    text = NEW_WT.read_text(encoding="utf-8-sig")
+    hint = text.index('Get-FrontendDepsHint (Get-FrontendNpmVersion (Join-Path $Path "frontend"))')
+    assert text.index("if ($NoNpm) {") < hint and text.index("worktree add") < hint < text.rindex("exit 0")

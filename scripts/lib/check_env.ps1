@@ -1,9 +1,12 @@
 ﻿# check 환경 도우미 (https://github.com/reddol18/docflow/issues/223, W50 회고 결정 A) — scripts/check.ps1·scripts/new_worktree.ps1이 점 소싱한다.
 # 배포 전 검사가 코드와 무관한 환경 문제로 막히지 않게:
 #   1. 디스크 여유: 작업 폴더가 있는 드라이브 여유가 기준(기본 15GB, DOCFLOW_MIN_FREE_GB로 바꿈 — 기준값은 Get-MinFreeGB 한 곳) 미만이면 멈춘다
-#   2. check 잠금: git 공통 폴더(git rev-parse --git-common-dir) 안 check.lock 하나를 모든 worktree가 함께 본다 — 한 번에 check 하나
+#   2. check 잠금: git 공통 폴더(git rev-parse --git-common-dir) 안 check.lock 하나를 모든 worktree가 함께 본다 — 한 번에 check 하나.
+#      기다리는 쪽은 옆 check.queue 폴더에 번호표를 두고 먼저 온 차례대로 잡는다 (https://github.com/reddol18/docflow/issues/246)
 #   3. 불안정 시험 목록 tests/flaky.txt: 실패가 목록 안 시험뿐일 때만 그 시험만 한 번 다시 돌린다
 #   4. 시험용 PGlite를 빈 포트에 띄우기 (https://github.com/reddol18/docflow/issues/185) — 예전 고정 포트를 쓰지 않는다
+#   5. frontend 의존성은 worktree 안 node_modules만 (https://github.com/reddol18/docflow/issues/246, W51 회고 규칙 A) —
+#      없거나 불완전하면 공용 npx 캐시로 넘어가지 않고 멈춘다. npm ci는 컨트롤러가 돌린다(check는 깔지 않는다)
 
 # ---------- 1. 디스크 여유 ----------
 
@@ -74,49 +77,129 @@ function Get-StaleReason($Lock, [string]$LockPath) {
     return $null
 }
 
+# 대기열 (https://github.com/reddol18/docflow/issues/246): 잠금 파일만 CreateNew로 다투면 먼저 기다린 쪽이 차례를 받는다는 보장이
+# 없다(W51 #185 측정 check가 25분 기다림). 그래서 기다리는 쪽은 잠금 옆 check.queue 폴더에 '<UTC ticks 20자리>-<PID>' 번호표를 두고,
+# 자기보다 앞선 살아 있는 번호표가 없을 때만(맨 앞일 때만) 잠금을 잡으려 한다. 잠금을 쥐면 번호표를 지운다 — 다음 사람이 맨 앞이 된다.
+# 죽은 PID의 번호표는 잠금과 같은 판단(Get-StaleReason: PID 끝남·PID 재사용·60초 넘게 깨진 내용)으로 치운다.
+# 시간 초과·예외·Ctrl+C로 끝나도 finally에서 자기 번호표를 지운다. 잠금 파일 형식·낡은 잠금 처리·Exit-CheckLock은 그대로다.
+
+function Get-CheckQueuePath([string]$LockPath) {
+    return [IO.Path]::ChangeExtension($LockPath, ".queue")  # ...\check.lock → ...\check.queue
+}
+
+function New-CheckTicket([string]$QueueDir) {
+    # 번호표를 만들어 경로를 돌려준다. 내용은 PID 재사용 구별용 {pid, procStart} — Read-CheckLock으로 읽힌다
+    New-Item -ItemType Directory -Force $QueueDir | Out-Null
+    $b = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -Compress -InputObject ([ordered]@{ pid = $PID; procStart = (Get-ProcStart $PID) })))
+    for ($i = 1; ; $i++) {
+        $path = Join-Path $QueueDir ("{0:D20}-{1}" -f [DateTime]::UtcNow.Ticks, $PID)
+        try {
+            $fs = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+            try { $fs.Write($b, 0, $b.Length) } finally { $fs.Dispose() }
+            return $path
+        } catch {
+            if ($i -ge 5) { throw "check 대기열 번호표를 만들지 못함 ($QueueDir): $_" }
+            Start-Sleep -Milliseconds 20
+        }
+    }
+}
+
+function Get-CheckTicketsAhead([string]$QueueDir, [string]$Ticket) {
+    # 내 번호표보다 앞선 살아 있는 번호표들(앞에서부터). 죽은 PID의 번호표는 여기서 치운다
+    $me = Split-Path -Leaf $Ticket
+    $ahead = [System.Collections.Generic.List[object]]::new()
+    $names = @(Get-ChildItem -LiteralPath $QueueDir -File -ErrorAction SilentlyContinue |
+               Where-Object { $_.Name -cmatch '^\d{20}-\d+$' } | ForEach-Object { $_.Name })
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    foreach ($n in $names) {
+        if ([string]::CompareOrdinal($n, $me) -ge 0) { break }
+        $path = Join-Path $QueueDir $n
+        $t = Read-CheckLock $path
+        if ($null -eq $t) { continue }  # 그 사이 사라짐
+        $why = Get-StaleReason $t $path
+        if ($why) {
+            $again = Read-CheckLock $path
+            if ($again -and $again.raw -eq $t.raw) {
+                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+                Write-Host "check 대기열 정리: $why — 그 번호표($n)를 치움"
+            }
+            continue
+        }
+        $ahead.Add([pscustomobject]@{ name = $n; pid = $(if ($t.bad) { [int]($n -split '-')[1] } else { $t.pid }) })
+    }
+    return $ahead.ToArray()
+}
+
+function Format-WaitLimit([int]$Sec) {
+    if ($Sec % 60) { return "$($Sec)초" }
+    return "$($Sec / 60)분"
+}
+
 function Enter-CheckLock {
-    # 잠금을 쥘 때까지 기다린다. 쥐면 Exit-CheckLock에 넘길 객체, $TimeoutSec이 지나면 throw
+    # 차례(대기열 맨 앞)가 오고 잠금을 쥘 때까지 기다린다. 쥐면 Exit-CheckLock에 넘길 객체, $TimeoutSec이 지나면 throw
     param([Parameter(Mandatory)][string]$LockPath, [string]$Worktree = (Get-Location).Path,
           [int]$TimeoutSec = 1800, [int]$PollMs = 2000)
     $content = ConvertTo-Json -Compress -InputObject ([ordered]@{
             pid = $PID; procStart = (Get-ProcStart $PID); startedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); worktree = $Worktree })
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $told = $null; $vanished = 0
-    while ($true) {
-        try {
-            # 없을 때만 만든다(CreateNew) — 두 check가 동시에 와도 하나만 성공
-            $fs = [IO.File]::Open($LockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
-            try { $b = [Text.UTF8Encoding]::new($false).GetBytes($content); $fs.Write($b, 0, $b.Length) } finally { $fs.Dispose() }
-            return [pscustomobject]@{ path = $LockPath; content = $content; waitedSec = [int]$sw.Elapsed.TotalSeconds }
-        } catch {
-            if (-not (Test-Path -LiteralPath $LockPath)) {  # 이미 있어서가 아닌 실패(폴더 없음·권한) — 몇 번 겪으면 그대로 실패
-                if (++$vanished -gt 5) { throw "check 잠금 파일을 만들지 못함 ($LockPath): $_" }
+    $told = $null; $toldQueue = $null; $vanished = 0
+    $queueDir = Get-CheckQueuePath $LockPath
+    $ticket = $null
+    try {  # 번호표 — 쥐었을 때·시간 초과·예외·Ctrl+C 모두 finally에서 지운다
+        $ticket = New-CheckTicket $queueDir
+        while ($true) {
+            $ahead = @(Get-CheckTicketsAhead -QueueDir $queueDir -Ticket $ticket)
+            if ($ahead.Count) {
+                $front = "앞에 $($ahead.Count)개, 맨 앞 PID $($ahead[0].pid)"
+                if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) {
+                    throw ("!! 다른 check가 $(Format-WaitLimit $TimeoutSec) 넘게 끝나지 않아 멈춥니다 — check 대기열 $front. " +
+                           "멈춘 check가 확실하면 그 프로세스를 끝내세요 ($queueDir, https://github.com/reddol18/docflow/issues/246)")
+                }
+                $key = ($ahead | ForEach-Object { $_.name }) -join ","
+                if ($toldQueue -ne $key) {  # 앞줄이 바뀌면 다시 한 줄
+                    Write-Host "check 대기열에서 차례를 기다립니다 ($front)" -ForegroundColor Yellow
+                    $toldQueue = $key
+                }
+                Start-Sleep -Milliseconds $PollMs
                 continue
             }
-        }
-        $cur = Read-CheckLock $LockPath
-        if ($null -eq $cur) { continue }
-        $why = Get-StaleReason $cur $LockPath
-        if ($why) {
-            # 낡은 잠금을 푼다. 지우기 직전에 다시 읽어 그 사이 남이 새로 쥔 잠금은 지우지 않는다
-            $again = Read-CheckLock $LockPath
-            if ($again -and $again.raw -eq $cur.raw) {
-                Remove-Item -LiteralPath $LockPath -Force -ErrorAction SilentlyContinue
-                Write-Host "check 잠금 정리: $why — 잠금을 풀고 진행"
+            try {
+                # 없을 때만 만든다(CreateNew) — 두 check가 동시에 와도 하나만 성공
+                $fs = [IO.File]::Open($LockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+                try { $b = [Text.UTF8Encoding]::new($false).GetBytes($content); $fs.Write($b, 0, $b.Length) } finally { $fs.Dispose() }
+                return [pscustomobject]@{ path = $LockPath; content = $content; waitedSec = [int]$sw.Elapsed.TotalSeconds }
+            } catch {
+                if (-not (Test-Path -LiteralPath $LockPath)) {  # 이미 있어서가 아닌 실패(폴더 없음·권한) — 몇 번 겪으면 그대로 실패
+                    if (++$vanished -gt 5) { throw "check 잠금 파일을 만들지 못함 ($LockPath): $_" }
+                    continue
+                }
             }
-            continue
+            $cur = Read-CheckLock $LockPath
+            if ($null -eq $cur) { continue }
+            $why = Get-StaleReason $cur $LockPath
+            if ($why) {
+                # 낡은 잠금을 푼다. 지우기 직전에 다시 읽어 그 사이 남이 새로 쥔 잠금은 지우지 않는다
+                $again = Read-CheckLock $LockPath
+                if ($again -and $again.raw -eq $cur.raw) {
+                    Remove-Item -LiteralPath $LockPath -Force -ErrorAction SilentlyContinue
+                    Write-Host "check 잠금 정리: $why — 잠금을 풀고 진행"
+                }
+                continue
+            }
+            $holder = "PID $($cur.pid), 시작 $($cur.startedAt), worktree $($cur.worktree)"
+            if ($cur.bad) { $holder = "잠금 내용을 읽는 중" }
+            if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) {
+                throw ("!! 다른 check가 $(Format-WaitLimit $TimeoutSec) 넘게 끝나지 않아 멈춥니다 — 잠금을 쥔 $holder. " +
+                       "그 check가 멈춘 것이 확실하면 그 프로세스를 끝내거나 $LockPath 를 지우세요 (https://github.com/reddol18/docflow/issues/223)")
+            }
+            if (-not $cur.bad -and $told -ne $cur.raw) {  # 쥔 쪽이 바뀌면 다시 한 줄
+                Write-Host "다른 check가 돌고 있어 기다립니다 ($holder)" -ForegroundColor Yellow
+                $told = $cur.raw
+            }
+            Start-Sleep -Milliseconds $PollMs
         }
-        $holder = "PID $($cur.pid), 시작 $($cur.startedAt), worktree $($cur.worktree)"
-        if ($cur.bad) { $holder = "잠금 내용을 읽는 중" }
-        if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            throw ("!! 다른 check가 $(if ($TimeoutSec % 60) { "$($TimeoutSec)초" } else { "$($TimeoutSec / 60)분" }) 넘게 끝나지 않아 멈춥니다 — 잠금을 쥔 $holder. " +
-                   "그 check가 멈춘 것이 확실하면 그 프로세스를 끝내거나 $LockPath 를 지우세요 (https://github.com/reddol18/docflow/issues/223)")
-        }
-        if (-not $cur.bad -and $told -ne $cur.raw) {  # 쥔 쪽이 바뀌면 다시 한 줄
-            Write-Host "다른 check가 돌고 있어 기다립니다 ($holder)" -ForegroundColor Yellow
-            $told = $cur.raw
-        }
-        Start-Sleep -Milliseconds $PollMs
+    } finally {
+        if ($ticket) { Remove-Item -LiteralPath $ticket -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -306,4 +389,50 @@ function Start-TestPg {
         Write-Host "PGlite 포트 $port 실패: $why — $(if ($a -lt $Attempts) { '다른 포트로 다시' } else { '그만' })" -ForegroundColor Yellow
     }
     throw "PGlite가 뜨지 않음 ($($Attempts)번 시도 — $((@($tried | ForEach-Object { "$($_.port) $($_.why)" })) -join '; '))"
+}
+
+# ---------- 5. frontend 의존성은 worktree 안 node_modules만 (https://github.com/reddol18/docflow/issues/246) ----------
+# W51에 node_modules가 불완전한 worktree에서 'npx next'가 공용 npx 캐시의 next(깨진 SWC 바이너리)를 집어 check가 두 번 실패했다.
+# 그래서 check는 worktree frontend/node_modules/.bin의 실행 파일만 부르고(npx를 거치지 않는다), 없으면 깔지 않고 바로 멈춘다.
+# npm ci는 공용 npm 캐시를 쓰므로 한 번에 하나 — W51 회고 규칙 A: 컨트롤러만 돌린다(서브에이전트는 돌리지 않는다).
+
+$script:FrontendBins = @("next", "tsc", "eslint")
+
+function Get-FrontendNpmVersion([string]$FrontendDir) {
+    # 프런트 이미지의 npm 판 — frontend/Dockerfile ARG NPM_VERSION 한 곳. 못 읽으면 ""
+    $df = Join-Path $FrontendDir "Dockerfile"
+    if (-not (Test-Path -LiteralPath $df)) { return "" }
+    return [regex]::Match([IO.File]::ReadAllText($df, [Text.Encoding]::UTF8), '(?m)^ARG NPM_VERSION=([0-9]+\.[0-9]+\.[0-9]+)\s*$').Groups[1].Value
+}
+
+function Get-FrontendInstallCommand([string]$NpmVersion) {
+    $v = if ($NpmVersion) { $NpmVersion } else { "<판>" }
+    return "npx -y npm@$v ci"
+}
+
+function Get-FrontendDepsHint([string]$NpmVersion) {
+    # new_worktree.ps1 -NoNpm 끝에 보이는 한 줄
+    return "frontend node_modules 없음 — check 전에 컨트롤러가 frontend에서 ``$(Get-FrontendInstallCommand $NpmVersion)``"
+}
+
+function Test-FrontendDeps {
+    # worktree frontend/node_modules/.bin에 next·tsc·eslint 실행 파일(.cmd)이 모두 있는지.
+    # 돌려주는 값: ok, missing(없는 이름들), bin(이름 → 실행 파일 경로, ok일 때 그대로 부른다), message(ok가 아니면 고칠 명령 포함)
+    param([Parameter(Mandatory)][string]$FrontendDir, [string]$NpmVersion)
+    $binDir = Join-Path $FrontendDir "node_modules\.bin"
+    $bin = [ordered]@{}
+    $missing = [System.Collections.Generic.List[string]]::new()
+    foreach ($n in $script:FrontendBins) {
+        $p = Join-Path $binDir "$n.cmd"
+        if (Test-Path -LiteralPath $p -PathType Leaf) { $bin[$n] = $p } else { $missing.Add($n) }
+    }
+    $message = $null
+    if ($missing.Count) {
+        $what = if (-not (Test-Path -LiteralPath (Join-Path $FrontendDir "node_modules"))) { "frontend/node_modules 없음" }
+                else { "frontend/node_modules 불완전 (.bin에 $($missing -join ', ') 없음)" }
+        $message = ("!! $what — 공용 npx 캐시로 넘어가지 않고 멈춥니다. 컨트롤러가 frontend 폴더에서 " +
+                    "``$(Get-FrontendInstallCommand $NpmVersion)``를 돌린 뒤 다시 check하세요 " +
+                    "(check는 깔지 않는다, 서브에이전트는 npm·npx를 돌리지 않는다 — https://github.com/reddol18/docflow/issues/246)")
+    }
+    return [pscustomobject]@{ ok = ($missing.Count -eq 0); missing = $missing.ToArray(); bin = $bin; message = $message }
 }
