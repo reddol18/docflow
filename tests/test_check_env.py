@@ -376,6 +376,127 @@ def test_new_worktree_stops_before_git_when_disk_low(tmp_path):
     assert str(target).replace("\\", "/").lower() not in wts.replace("\\", "/").lower()
 
 
+# ---------- 4. 시험용 PGlite를 빈 포트에 (https://github.com/reddol18/docflow/issues/185) ----------
+# 진짜 PGlite 대신 가짜 서버(파이썬, 127.0.0.1 포트 LISTEN)로 Start-TestPg의 포트 고르기·경쟁 조건·정리를 본다. 외부 호출 없음.
+
+FAKE_SERVER = """import socket, sys, time
+mode, port = sys.argv[1], int(sys.argv[2])
+if mode != "idle":  # serve/intrude: 그 포트를 잡고 기다린다 (못 잡으면 오류로 끝남). idle: 포트를 잡지 않고 기다리기만
+    s = socket.socket()
+    s.bind(("127.0.0.1", port))
+    s.listen()
+time.sleep(120)
+"""
+
+
+@pytest.fixture
+def fake(tmp_path):
+    f = tmp_path / "fake_server.py"
+    f.write_text(FAKE_SERVER, encoding="utf-8")
+    return f
+
+
+def _start(fake, mode):
+    return f"Start-Process -PassThru -WindowStyle Hidden '{sys.executable}' -ArgumentList @('{fake}', '{mode}', $port)"
+
+
+# 첫 시도에만 다른 프로세스(intruder)가 고른 포트를 먼저 잡는다 → 내 프로세스는 $first 방식으로, 다음 시도는 정상(serve)
+RACE = """
+$global:mine = @(); $global:intruder = $null
+$r = Start-TestPg -ReadyTimeoutSec 20 -PollMs 100 -Starter {
+    param($port)
+    if (-not $global:intruder) {
+        $global:intruder = %INTRUDE%
+        for ($i = 0; $i -lt 100 -and -not (Get-PortListeners $port).Count; $i++) { Start-Sleep -Milliseconds 100 }
+        $p = %FIRST%
+    } else { $p = %SERVE% }
+    $global:mine += $p
+    $p
+}
+$first = $global:mine[0]; $first.WaitForExit(10000) | Out-Null
+$o = [ordered]@{ port = $r.port; attempts = $r.attempts; url = $r.url; skipped = @($r.skipped)
+                 firstExited = $first.HasExited; intruderAlive = -not $global:intruder.HasExited
+                 intruderPort = [int]$r.skipped[0].port; listeners = @(Get-PortListeners $r.port); pid = $r.process.Id }
+Stop-TestPg $r.process; Stop-TestPg $global:intruder
+'RESULT=' + (ConvertTo-Json -Compress -Depth 4 -InputObject $o)
+"""
+
+
+def race(fake, first):
+    code = (RACE.replace("%INTRUDE%", _start(fake, "intrude"))
+            .replace("%FIRST%", _start(fake, first)).replace("%SERVE%", _start(fake, "serve")))
+    rc, out = ps(code, timeout=120)
+    assert rc == 0, out
+    return result(out), out
+
+
+def test_free_port_is_bindable_and_excludes():
+    code, out = ps("$a = Get-FreeTcpPort; $b = Get-FreeTcpPort -Exclude @($a); "
+                   "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $a); $l.Start(); $l.Stop(); "
+                   "'RESULT=' + (ConvertTo-Json -Compress -InputObject @($a, $b))")
+    assert code == 0, out
+    a, b = result(out)
+    assert 1024 <= a <= 65535 and a != b and a != 55432
+
+
+def test_start_test_pg_uses_free_port_and_stop_cleans_up(fake):
+    code, out = ps("$r = Start-TestPg -ReadyTimeoutSec 20 -PollMs 100 -Starter { param($port) " + _start(fake, "serve") + " }; "
+                   "$tree = Get-ProcessTreeIds $r.process.Id; $before = @(Get-PortListeners $r.port); "
+                   "Stop-TestPg $r.process; $r.process.WaitForExit(10000) | Out-Null; Start-Sleep -Milliseconds 300; "
+                   "$o = [ordered]@{ port = $r.port; url = $r.url; attempts = $r.attempts; "
+                   "mine = @($before | Where-Object { $tree -contains $_ }).Count; exited = $r.process.HasExited; "
+                   "after = @(Get-PortListeners $r.port).Count }; "
+                   "'RESULT=' + (ConvertTo-Json -Compress -InputObject $o)", timeout=60)
+    assert code == 0, out
+    r = result(out)
+    assert r["attempts"] == 1 and r["port"] != 55432
+    assert r["url"] == f"postgresql://postgres@127.0.0.1:{r['port']}/postgres?sslmode=disable"
+    assert r["mine"] >= 1  # LISTEN하는 것이 내가 띄운 프로세스
+    assert r["exited"] is True and r["after"] == 0  # 정리 뒤 포트가 비었다
+
+
+def test_race_port_taken_before_start_retries_other_port(fake):
+    # 고른 포트를 띄우기 전에 남이 잡음 → 내 서버는 bind 실패로 끝남 → 다른 포트로 다시
+    # (내 프로세스가 끝나기 전에 남의 LISTEN을 먼저 볼 수도 있어 이유는 둘 중 하나)
+    r, out = race(fake, "serve")
+    assert r["attempts"] == 2 and r["port"] != r["intruderPort"]
+    why = as_list(r["skipped"])[0]["why"]
+    assert "띄운 프로세스가 끝남" in why or "먼저 잡음" in why
+    assert r["firstExited"] is True and r["intruderAlive"] is True  # 남의 프로세스는 건드리지 않는다
+    assert f"PGlite 포트 {r['intruderPort']} 실패: " in out and "다른 포트로 다시" in out
+
+
+def test_race_other_listener_while_mine_alive_is_not_used(fake):
+    # 남이 그 포트를 LISTEN하는데 내 프로세스는 살아 있음(아직 받는 중 등) → 남의 서버에 붙지 않고 내 것을 끝낸 뒤 다른 포트로
+    r, _ = race(fake, "idle")
+    assert r["attempts"] == 2 and r["port"] != r["intruderPort"]
+    assert "다른 프로세스(PID " in as_list(r["skipped"])[0]["why"] and "먼저 잡음" in as_list(r["skipped"])[0]["why"]
+    assert r["firstExited"] is True and r["intruderAlive"] is True
+
+
+def test_start_test_pg_gives_up_after_attempts(fake):
+    code, out = ps("$global:ps = @(); try { Start-TestPg -Attempts 2 -ReadyTimeoutSec 1 -PollMs 100 -Starter { param($port) "
+                   "$p = " + _start(fake, "idle") + "; $global:ps += $p; $p } | Out-Null; 'NOTHROW' } "
+                   "catch { \"ERR=$_\" }; foreach ($p in $global:ps) { $p.WaitForExit(10000) | Out-Null }; "
+                   "\"ALLEXITED=$(-not @($global:ps | Where-Object { -not $_.HasExited }).Count) N=$($global:ps.Count)\"", timeout=60)
+    assert code == 0, out
+    assert "NOTHROW" not in out and "ERR=PGlite가 뜨지 않음 (2번 시도 — " in out and "1초 안에 뜨지 않음" in out
+    assert "ALLEXITED=True N=2" in out  # 실패한 시도의 프로세스도 모두 끝냈다
+
+
+def test_check_ps1_pglite_free_port_and_cleanup():
+    text = CHECK.read_text(encoding="utf-8-sig")
+    assert "55432" not in text
+    step = text[text.index('Step "pytest"'):text.index('Step "gitleaks"')]
+    assert "$started = Start-TestPg -Starter {" in step and '"--port=$port"' in step
+    assert "$env:TEST_PG_URL = $started.url" in step
+    fin = step.index("} finally {")
+    assert step.index("$started = Start-TestPg") < step.index("try {") < fin < step.index("Stop-TestPg $pg")  # 실패해도 정리
+    for f in (ROOT / "scripts").rglob("*"):  # PGlite를 띄우는 다른 곳에도 고정 포트가 없다
+        if f.suffix in (".ps1", ".py", ".sh"):
+            assert "55432" not in f.read_text(encoding="utf-8-sig", errors="replace"), f
+
+
 def test_new_worktree_defaults():
     text = NEW_WT.read_text(encoding="utf-8-sig")
     disk = text.index('Test-DiskFree -Path $Path -What "worktree를 만들지 않고"')
