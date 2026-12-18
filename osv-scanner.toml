@@ -4,12 +4,12 @@
 [[IgnoredVulns]]
 id = "GHSA-g3hv-75wg-m249"
 ignoreUntil = 2027-02-01
-reason = "minimatch 10.x (패턴 증폭 DoS, 11.0.1에서 고침): eslint(frontend)와 promptfoo 0.125.0(eval/promptfoo, glob 13 경유)이 쓰는 개발용 의존성. 배포 산출물에 들어가지 않고 패턴은 우리 설정 파일 글자뿐. eslint·promptfoo 갱신 때 함께 올린다. promptfoo 쪽은 https://github.com/reddol18/docflow/issues/22 에서 받아들임. IgnoredVulns는 ID 단위로 모든 lock에 걸리므로 만료는 eslint 쪽(2027-02-01)이지만, promptfoo 경로는 promptfoo 0.127.x 올림(https://github.com/reddol18/docflow/issues/191)에서 함께 없앤다."
+reason = "minimatch 10.x (패턴 증폭 DoS, 11.0.1에서 고침): eslint(frontend, @typescript-eslint/typescript-estree 8.72.1 아래 minimatch 10.2.6)가 쓰는 개발용 의존성. 배포 산출물에 들어가지 않고 패턴은 우리 설정 파일 글자뿐. eslint 갱신 때 올린다. promptfoo 하네스 경로는 promptfoo 0.127.0(glob 14·minimatch 11.0.18)으로 올려 해소 https://github.com/reddol18/docflow/issues/191"
 
-# 아래: 모델 비교 하네스(eval/promptfoo, 개발 PC에서 손으로 돌림, 배포·이미지에 없음)의 promptfoo 0.125.0 간접 의존성.
-# 고친 판은 상위 패키지가 받지 않는 다음 메이저 판(13→14)이라 overrides로 올리면 semver 계약을 깬다 → promptfoo가 올리면 갱신. https://github.com/reddol18/docflow/issues/22
-# basic-ftp는 메이저(5→6)인데도 eval/promptfoo/package.json overrides로 올렸다(판은 그 파일 한 곳) — GHSA-c475-qrg2-pj4r 항목을 지움. https://github.com/reddol18/docflow/issues/123
-# 둘을 다르게 다루는 까닭: basic-ftp는 get-uri의 ftp: 경로 한 곳에서 Client.access·lastMod·list·downloadTo·close만 쓰고 6.x에 그대로 있음을 확인했다.
+# 모델 비교 하네스(eval/promptfoo, 개발 PC에서 손으로 돌림, 배포·이미지에 없음)의 promptfoo 간접 의존성 glob 13·minimatch 10은
+# promptfoo 0.127.0(glob ^14.0.6 → 14.0.9, minimatch 11.0.18)으로 올려 없앴다 — glob 항목 2건(GHSA-qxr8-q827-836c·GHSA-c6wh-w8c3-cv3g) 지움. https://github.com/reddol18/docflow/issues/191
+# basic-ftp는 메이저(5→6)인데도 overrides로 올렸었다 — GHSA-c475-qrg2-pj4r 항목을 지움(https://github.com/reddol18/docflow/issues/123).
+# promptfoo 0.127.0에서는 get-uri 8.0.2가 basic-ftp ^6.2.4를 직접 요구해 그 override도 지웠다 (https://github.com/reddol18/docflow/issues/191).
 # 2026-12-03 지움(사용자 결정, https://github.com/reddol18/docflow/issues/178): osv가 '쓰이지 않는 무시'로 알린 두 항목.
 #   GHSA-3g3m-2fjr-6pw4(glob): 11-30 영향 범위가 <13.0.7·14.0.0~14.0.2로 바뀌어 우리 13.0.7은 해당 없음.
 #   GHSA-fc5q-39xc-vjpf(picomatch ReDoS, https://github.com/reddol18/docflow/issues/141): 11-18 권고 철회.
@@ -29,26 +29,20 @@ reason = "diskcache 5.6.3 pickle 역직렬화(캐시 폴더에 쓸 수 있는 �
 # (cross-spawn·engine.io·fast-xml-parser·ws)을 올린다. glob 14·minimatch 11은 메이저라 위 glob 항목과 같은 처지 — 재검토일 같음.
 # 그 4건은 eval/promptfoo/package.json overrides로 올려 항목을 지웠다(frontend cross-spawn은 https://github.com/reddol18/docflow/pull/177 에서 7.1.2).
 # https://github.com/reddol18/docflow/issues/178
-# 남은 2건(glob·minimatch): 2026-12-03 사용자 결정으로 2027-01-04까지 연장, promptfoo 0.127.x(glob 14·minimatch 11)로 올려 없앤다
-#   https://github.com/reddol18/docflow/issues/191. 만료 때 다시 볼 lock: eval/promptfoo(둘 다), frontend dev(minimatch).
+# 남은 2건(glob·minimatch): 2026-12-03 사용자 결정으로 2027-01-04까지 연장. promptfoo 0.127.0(glob 14·minimatch 11)으로 올려
+#   glob 항목과 minimatch의 promptfoo 경로를 없앴다 https://github.com/reddol18/docflow/issues/191.
+#   minimatch 항목은 frontend dev(eslint) 경로 때문에 남는다 — 만료 때 다시 볼 lock: frontend dev(minimatch).
+# promptfoo 0.127.0에서 ws·fast-xml-parser·@hono/node-server는 promptfoo가 고친 판 이상을 직접 요구해(ws ^8.23.0, fast-xml-parser ^5.12.1,
+#   @hono/node-server 2.1.11) overrides를 지웠다. cross-spawn(@opencode-ai/sdk가 7.0.6 고정)·engine.io(socket.io ~6.6.0)는 남긴다.
 # next 내장 사본(cross-spawn·glob·ws)은 lock 밖이라 osv가 못 본다 — 항목을 지운 cross-spawn·ws도 그 사본은 next를 올려야 고쳐진다.
-[[IgnoredVulns]]
-id = "GHSA-qxr8-q827-836c"
-ignoreUntil = 2027-01-04
-reason = "glob 13.0.7 ignore 패턴 brace 제한 없음(14.0.6 메이저에서 고침): promptfoo가 우리 설정의 경로만 찾음, 외부 패턴 입력 없음. promptfoo 0.127.x로 올려 없앰 https://github.com/reddol18/docflow/issues/191"
 [[IgnoredVulns]]
 id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-01-04
-reason = "minimatch 10.2.6 escape 결과 불일치(11.0.8 메이저에서 고침): frontend dev(eslint)·promptfoo 하네스 lock에만, 이미지에 없음. promptfoo 쪽은 0.127.x로 올려 없앰, frontend는 eslint 갱신 때 https://github.com/reddol18/docflow/issues/191"
+reason = "minimatch 10.2.6 escape 결과 불일치(11.0.8 메이저에서 고침): frontend dev(eslint, @typescript-eslint/typescript-estree 8.72.1 아래)에만, 이미지에 없음. promptfoo 하네스 경로는 promptfoo 0.127.0(minimatch 11.0.18)으로 해소 https://github.com/reddol18/docflow/issues/191. frontend는 eslint 갱신(typescript-estree 8.76.0은 minimatch ^11.0.1) 때"
 # 2026-12-08 새 권고 — main에서도 check osv가 실패해 모든 PR 병합이 막힘. 2026-12-08 사용자 결정: 잠정 수용(만료 2026-12-20, W51 끝),
 # 실제로 올리는 일은 https://github.com/reddol18/docflow/issues/207. 만료 전에 못 고치면 그때 다시 판단.
 # 2026-12-15: filelock 31건은 requirements.lock·eval/answer/requirements.lock을 filelock 4.3.3으로 올려 항목을 지웠다 (https://github.com/reddol18/docflow/issues/207).
-# 남은 glob 1건: 고친 판이 14.0.6(메이저 14)뿐이라 overrides로 올리면 promptfoo 0.125.0의 glob ^13 계약을 깬다 → promptfoo 0.127.x(https://github.com/reddol18/docflow/issues/191)와 함께 없앤다.
-# 2026-12-15 사용자 결정: 만료를 2027-01-04로 연장(같은 #191을 따르는 glob·minimatch 항목과 같은 날), 추적 이슈 #191.
-[[IgnoredVulns]]
-id = "GHSA-c6wh-w8c3-cv3g"
-ignoreUntil = 2027-01-04
-reason = "glob 13.0.7 root/cwd에 중괄호가 있으면 절대 ignore 패턴 무시: eval/promptfoo 하네스(개발 PC 전용)가 우리 설정 경로만 찾음. 고친 판은 메이저 14뿐 → promptfoo 0.127.x로 올려 없앰 https://github.com/reddol18/docflow/issues/191"
+# 남은 glob 1건(GHSA-c6wh-w8c3-cv3g)은 2026-12-15 만료를 2027-01-04로 연장했다가 promptfoo 0.127.0(glob 14.0.9)으로 올려 항목을 지웠다 https://github.com/reddol18/docflow/issues/191.
 # 2026-12-15: mongoose 9.12.0 → 9.13.5·mongodb 7.8.0 → 7.9.1을 eval/promptfoo/package.json overrides로 올려 12-08에 잠정 수용했던 2건
 #   (GHSA-25v4-hrwm-qj9f·GHSA-xfcm-rmv3-crmq)과 새 권고 2건(GHSA-5554-xpxf-j3jr·GHSA-c5cf-gf4q-92vj)을 함께 없앴다. https://github.com/reddol18/docflow/issues/207
 #   mongoose 9.13.x는 mongodb ~7.9를 요구해 semver 계약 안이다 (natural 8.2.6 → mongoose ^9.2.1, 선택 의존성).

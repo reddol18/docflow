@@ -54,7 +54,8 @@ OpenAI 키는 Windows 사용자 환경변수 OPENAI_API_KEY에서 읽어 promptf
 로컬 Ollama는 OLLAMA_HOST=127.0.0.1:11434로 켠다 (Machine 환경변수 0.0.0.0이 물려지면 LAN 전체에 인증 없이 열린다).
 이미 켜져 있던 Ollama가 모든 인터페이스에서 듣고 있으면 경고만 한다 (끄지 않는다).
 실제 문서 글자가 담긴 결과는 저장소 밖 work/promptfoo/ 에만 쓴다. promptfoo 원격 기능(공유·원격 생성·사용 통계·업데이트 확인)은 끈다.
-단, promptfoo 0.125.0은 사용 통계를 꺼도 'telemetry disabled' 이벤트 한 번을 r.promptfoo.app으로 보낸다
+Node는 promptfoo 0.127.0 engines(^22.22.2 || ^24.15.0 || >=26)를 맞춰야 한다 — 아니면 promptfoo를 부르기 전에 멈춘다.
+단, promptfoo(0.125.0, 0.127.0도 같은 코드)는 사용 통계를 꺼도 'telemetry disabled' 이벤트 한 번을 r.promptfoo.app으로 보낸다
 (문서 글자·결과는 없음, promptfoo는 고치지 않는다).
 -View 화면은 localhost_only.cjs로 127.0.0.1에만 묶고, Host·Origin이 127.0.0.1/localhost:15500이 아닌 요청은 403으로 막는다.
 #>
@@ -110,6 +111,14 @@ $pfjs = Join-Path $here 'node_modules\promptfoo\dist\src\entrypoint.js'
 . (Join-Path $here 'node_deps.ps1')
 if (Sync-NodeModules -Dir $here) { Write-Host 'promptfoo 의존성을 lock대로 다시 깔았다 (npm ci)' }   # lock이 바뀌면 다시 깐다 (#123)
 function Invoke-Promptfoo { node $pfjs @args }
+# promptfoo 0.127.0은 Node ^22.22.2 || ^24.15.0 || >=26만 받고 아니면 진입 파일에서 바로 멈춘다 (https://github.com/reddol18/docflow/issues/191).
+# Ollama를 켜거나 키를 읽기 전에 먼저 확인한다
+$global:LASTEXITCODE = 0
+$pfver = Invoke-Promptfoo --version
+$pfcode = $LASTEXITCODE   # 아래 node --version이 LASTEXITCODE를 덮으므로 먼저 받아 둔다
+$nodever = node --version
+if ($pfcode) { throw "promptfoo를 이 Node($nodever)로 못 돌림 — Node를 promptfoo가 요구하는 판(node_modules\promptfoo\package.json engines)으로 올린 뒤 다시 (종료 코드 $pfcode)" }
+Write-Output "promptfoo $pfver (Node $nodever)"
 
 if ($View) {   # 127.0.0.1에서만 열고 다른 Host·Origin은 403 (localhost_only.cjs). 화면엔 키가 필요 없다 → 빼고 연다
     $prevKey = $env:OPENAI_API_KEY

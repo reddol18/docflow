@@ -1,4 +1,4 @@
-// promptfoo view(0.125.0)는 듣는 주소를 고를 수 없어 모든 인터페이스(::)에 열고, cors()로 모든 출처를 허용하며 Host를 보지 않는다
+// promptfoo view(0.125.0, 0.127.0도 httpServer.listen(port)로 같음)는 듣는 주소를 고를 수 없어 모든 인터페이스(::)에 열고, cors()로 모든 출처를 허용하며 Host를 보지 않는다
 // → 결과 DB(실제 문서 글자)가 LAN·다른 웹페이지(DNS 리바인딩 포함)에 보인다. run.ps1 -View가 node --require로 먼저 읽힌다.
 //  1) 주소 없이 포트만 준 listen을 127.0.0.1로 묶는다
 //  2) HTTP 요청·웹소켓 업그레이드(socket.io)마다 Host가 127.0.0.1:<포트>/localhost:<포트>가 아니거나,

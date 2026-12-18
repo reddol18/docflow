@@ -266,7 +266,7 @@ OCR 텍스트·색인 값에 심어진 문장이 추출과 검색 답변을 조�
 
 ### 모델·지시문 비교 하네스 (https://github.com/reddol18/docflow/issues/22)
 
-모델이나 추출 지시문을 바꿀 때 같은 데이터셋(7개 철 450건)·같은 통과 기준으로 비교한다. promptfoo 0.125.0(`eval/promptfoo/package-lock.json` 고정)으로
+모델이나 추출 지시문을 바꿀 때 같은 데이터셋(7개 철 450건)·같은 통과 기준으로 비교한다. promptfoo 0.127.0(`eval/promptfoo/package-lock.json` 고정, Node ^22.22.2 || ^24.15.0 || >=26 필요)으로
 후보 × 지시문 판 × 문서 행렬을 돌리고, `eval/promptfoo/gate.py`가 후보 응답으로 철마다 `app/graph.py` merge·validate를 다시 돌려 `eval/score.py` `metrics()`로 채점한다.
 
 ```powershell
@@ -317,7 +317,7 @@ OCR 텍스트·색인 값에 심어진 문장이 추출과 검색 답변을 조�
   사람이 17쌍을 비김으로 매겨 기준을 못 넘어 **참고값**(`win_rate_min: null`, 표에는 나옴) — 다시 재는 일은 https://github.com/reddol18/docflow/issues/158.
   실측은 `docs/design.md` '검색 답변 — 모델 비교 행렬'.
 - **결과·개인정보:** 실제 문서 글자가 담긴 결과(`results.json`, 다시 조립한 문서, promptfoo 결과 DB)는 저장소 밖 `work/promptfoo/`에만 쓴다.
-  promptfoo 공유·원격 생성·사용 통계·업데이트 확인은 끈다(`PROMPTFOO_DISABLE_*`, `--no-share`). 단, promptfoo 0.125.0은 사용 통계를 꺼도
+  promptfoo 공유·원격 생성·사용 통계·업데이트 확인은 끈다(`PROMPTFOO_DISABLE_*`, `--no-share`). 단, promptfoo(0.125.0·0.127.0)는 사용 통계를 꺼도
   'telemetry disabled' 이벤트 한 번을 r.promptfoo.app으로 보낸다(문서 글자·결과는 없음).
   비교 화면(`-View`)은 `eval/promptfoo/localhost_only.cjs`로 127.0.0.1에만 묶고, Host·Origin이 `127.0.0.1:15500`/`localhost:15500`이 아닌 요청은
   403, 응답의 `Access-Control-Allow-Origin`은 지운다(promptfoo 기본은 모든 인터페이스·모든 출처 허용). 시험(`tests/test_model_harness.py`)은 지어낸 값만 쓴다.

@@ -56,6 +56,16 @@ def test_reinstalls_existing_tree_without_stamp(proj):
     assert (proj / "node_modules" / ".lock-sha256").exists()
 
 
+def test_run_ps1_checks_node_before_ollama_and_keys():
+    # promptfoo 0.127.0은 Node engines가 안 맞으면 진입 파일에서 멈춘다 → Ollama를 켜거나 키를 읽기 전에 확인 (#191)
+    ps = (ROOT / "eval" / "promptfoo" / "run.ps1").read_text(encoding="utf-8")
+    pre = ps.index("$pfver = Invoke-Promptfoo --version")
+    assert pre < ps.index("if ($View)") < ps.index("if ($RedTeam)")
+    assert pre < ps.index("Start-LocalOllama @(")
+    assert pre < ps.index("GetEnvironmentVariable('OPENAI_API_KEY', 'User')")
+    assert "$pfcode = $LASTEXITCODE" in ps  # node --version이 덮기 전에 받아 둔다
+
+
 def test_failed_install_leaves_no_stamp(proj):
     r = sync(proj, FAKE_FAIL)
     assert r.returncode != 0 and "RESULT=" not in r.stdout

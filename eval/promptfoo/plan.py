@@ -6,8 +6,8 @@
 external = 이 PC 밖(OpenAI·원격 GPU·Ollama 클라우드 모델 *-cloud)으로 문서 글자를 보내는 후보가 있다
 → run.ps1이 합성 철만인지 확인한다 (#80).
 
-거르기는 promptfoo 0.125.0 --filter-providers/--filter-prompts와 같게 한다: 정규식(대소문자 구분)을 제공자 id와 label에 각각 대
-어 하나라도 맞으면 남긴다 (지시문 판도 id·label). 빈 정규식 = 모두. JS RegExp.test = Python re.search.
+거르기는 promptfoo(0.125.0·0.127.0) --filter-providers/--filter-prompts와 같게 한다: 정규식(대소문자 구분)을 제공자 id와 label에
+각각 대어 하나라도 맞으면 남긴다 (지시문 판도 id·label). 빈 정규식 = 모두. JS RegExp.test = Python re.search.
 키가 필요한 제공자 = id가 'openai:'로 시작하고 apiBaseUrl이 없는 것 (로컬 Ollama는 apiBaseUrl이 있다).
 """
 import argparse
