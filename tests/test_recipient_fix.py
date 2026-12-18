@@ -281,3 +281,26 @@ def test_misread_rule_keeps_normal_recipient_values():
         d = doc([addr, (880, [(450, nxt, 500)])])
         assert layout.rule_recipient(d) == f"가상시 가상동 7-1 {nxt}", nxt
     assert not layout.title_or_body("(주)가상 정밀 제철")
+
+
+BOUNDARY_OK_LINES = ["가상시 민원처리과 김승민", "가상폐기물처리 대표 김승진", "가상시 건축허가과 주무관 김신정",
+                     "가상시 민원안내센터 김신성", "가상시 인허가과 이교보", "가상대학교 부속병원 원장 김신성",
+                     "가상교통 지원센터 이신창", "가상정보 고등학교 교장 박승일", "가상협회 신천지부 김승진",
+                     "가상대학교 부속병원 원장 가상인"]
+
+
+def test_misread_rule_word_boundaries():
+    """끝말·표지에 낱말 경계 (PR 239 2차 리뷰).
+    - 사람 이름 끝('김승민'의 '승민', '가상인'의 '상인')은 끝말이 아니다 — 두 글자 낱말이어야
+    - 띄어쓰기를 넘는 표지('대학교 부속'→'교부', '가상교통 지원'→'통지', '가상정보 고등학교'→'보고', '가상협회 신천지부'→'회신')와
+      부서명 안의 낱말('민원처리과'·'건축허가과'·'인허가과'·'민원안내센터')은 표지가 아니다"""
+    f = layout.title_end_misread
+    for v in BOUNDARY_OK_LINES + ["가상 교부금 담당 김승진", "가상에 대한민국 회진", "가상시 관련부서 신정"]:
+        assert not f(v) and not layout.title_or_body(v), v
+    addr = (800, [(200, "수신", 160), (450, "가상시 가상동 7-1", 400)])
+    for nxt in BOUNDARY_OK_LINES:
+        d = doc([addr, (880, [(450, nxt, 700)])])
+        assert layout.rule_recipient(d) == f"가상시 가상동 7-1 {nxt}", nxt
+    # 실제 사례 꼴은 띄어 썼든 붙여 썼든 계속 막는다
+    for v in ["가상점용허가 신정에 대한 화신", "가상허가신정에대한화신", "가상 허가 신정에관한 화신"]:
+        assert f(v) and layout.title_or_body(v), v
