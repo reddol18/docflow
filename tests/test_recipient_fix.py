@@ -241,3 +241,31 @@ def test_internal_and_list_unchanged():
     tail = [(3000, [(200, "수신처 : 가상가과장, 가상나과장", 1200)])]
     d = page(HEAD + [(800, [(200, "수신", 160), (450, "수신처 참조", 300)])] + TITLE + tail)
     assert layout.fix_recipient(d, "수신처 참조") == ("가상가과장, 가상나과장", "목록")
+
+
+def test_misread_title_end_line_not_appended():
+    """제목 끝말이 OCR에서 자모 하나 틀리게 읽혀도('회신'→'화신', '신청'→'신정') 제목 줄로 보고 붙이지 않는다
+    (https://github.com/reddol18/docflow/issues/188 — 합성 table1990에서 '잘림'이 제목 줄을 붙인 꼴)"""
+    addr = (800, [(200, "수신", 160), (450, "주식회사 가상유통 대표 가상인", 600)])
+    for line in ["가상점용허가 신정에 대한 화신", "가상 사업 승인 신정", "가상 서류 제츨", "가상 결과 통부"]:
+        d = doc([addr, (880, [(450, line, 700)])])
+        assert layout.rule_recipient(d) == "주식회사 가상유통 대표 가상인", line
+        assert layout.fix_recipient(d, "주식회사 가상유통 대표 가상인") == ("주식회사 가상유통 대표 가상인", "")
+        assert layout.fix_recipient(d, "주식회사 가상유통") == ("주식회사 가상유통 대표 가상인", "잘림")
+    f = layout.title_end_misread
+    assert f("가상 요청에 대한 화신") and f("가상 허가 신정") and f("가상 결과 보구")
+    assert not f("가상 허가 회신")  # 바르게 읽힌 끝말은 TITLE_END가 맡는다 (자모 0개 차이)
+
+
+def test_misread_rule_keeps_normal_recipient_values():
+    """글자 하나만 다른 정상 수신 값('통신'·'회사'·'처장'·'의원'·'교육'·'제주')은 자모로는 둘 이상 달라 그대로 이어 붙인다.
+    띄어 쓴 낱말이 하나뿐인 줄('가상제철')·상호 표지가 있는 줄도 건드리지 않는다"""
+    f = layout.title_end_misread
+    for v in ["가상 정보통신", "가상 회사", "가상시 기획처장", "가상시의회 의원", "가상시 교육", "가상도 제주", "가상제철",
+              "가상동 12-3", "가상아파트 101호", "가상 대표"]:
+        assert not f(v), v
+    addr = (800, [(200, "수신", 160), (450, "가상시 가상동 7-1", 400)])
+    for nxt in ["가상 정보통신", "가상시의회 의원", "가상제철", "(주)가상 상사 제철"]:
+        d = doc([addr, (880, [(450, nxt, 500)])])
+        assert layout.rule_recipient(d) == f"가상시 가상동 7-1 {nxt}", nxt
+    assert not layout.title_or_body("(주)가상 정밀 제철")

@@ -330,8 +330,41 @@ TITLE_ROW = re.compile(r"^\s*\[?\s*(제\W*목|경\W*유)")  # "제'목"·"제 �
 TITLE_JE = re.compile(r"^\s*\[?\s*제(\W*$|\s+\S)")
 # 제목·본문 줄 (항목명이 안 읽혀도): 공문 제목 끝말로 끝나거나, '1.' 같은 본문 번호로 시작하거나, 서술문 끝말이 있는 줄.
 # 수신 값(주소·상호·'대표')은 이렇게 끝나지 않는다 (https://github.com/reddol18/docflow/issues/1 사람 표본 회귀)
-TITLE_END = re.compile(r"(통\s*보|교\s*부|알\s*림|요\s*청|회\s*신|제\s*출|결\s*과|신\s*청|안\s*내|보\s*고|승\s*인|허\s*가|"
-                       r"반\s*환|송\s*부|통\s*지|의\s*뢰|처\s*리|개\s*최)\s*[\])）.]*\s*$")
+TITLE_WORDS = ("통보", "교부", "알림", "요청", "회신", "제출", "결과", "신청", "안내", "보고", "승인", "허가",
+               "반환", "송부", "통지", "의뢰", "처리", "개최")
+TITLE_END = re.compile("(" + "|".join(r"\s*".join(w) for w in TITLE_WORDS) + r")\s*[\])）.]*\s*$")
+# 제목 끝말이 OCR에서 자모 하나 틀리게 읽힌 줄 ('회신'→'화신', '신청'→'신정' — https://github.com/reddol18/docflow/issues/188).
+# 글자 단위 한 글자 차이는 너무 넓어('통신'·'회사'·'처장'·'의원'도 걸림) 자모 단위 한 개 차이로 좁히고,
+# 띄어 쓴 낱말이 둘 이상인 줄(제목은 '…에 대한 회신'처럼 띄어 쓴다)에만 쓴다 — '포항제철' 같은 한 낱말 상호 줄은 건드리지 않는다
+TITLE_END_TAIL = re.compile(r"([가-힣])\s*([가-힣])\s*[\])）.]*\s*$")
+
+
+def _jamo(s):
+    """한글 음절을 초성·중성·종성 번호로 푼다 (종성 없으면 두 개)"""
+    out = []
+    for ch in s:
+        c = ord(ch) - 0xAC00
+        out += [c // 588, 19 + c % 588 // 28] + ([47 + c % 28] if c % 28 else [])
+    return out
+
+
+def _one_edit(a, b):
+    """두 열의 편집 거리가 정확히 1인가 (바꿈·넣음·뺌 하나)"""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b, strict=True)) == 1
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def title_end_misread(text):
+    """줄 끝말이 제목 끝말과 자모 하나만 다른가 (띄어 쓴 낱말이 둘 이상인 줄만)"""
+    m = TITLE_END_TAIL.search(text)
+    if not m or len(text.split()) < 2:
+        return False
+    tail = _jamo(m.group(1) + m.group(2))
+    return any(_one_edit(tail, _jamo(w)) for w in TITLE_WORDS)
 # 상호 표지 — 이런 줄은 '…처리'·'…개최'로 끝나도 제목으로 보지 않는다 ('(주)가상폐기물처리').
 # '건설'·'산업'·'공사' 같은 낱말은 제목에도 흔해('주택건설 사업 승인') 넣지 않는다. '대표'는 줄 끝일 때만 ('대표자 변경 신청'은 제목)
 COMPANY = re.compile(r"\(\s*[주유합]\s*\)|[㈜㈲]|주식회사|유한회사|대\s*표\W*$")
@@ -340,10 +373,10 @@ BODY_ROW = re.compile(r"^\s*(\d{1,2}|[가나다라마바사아자차카타파하
 
 
 def title_or_body(text):
-    """수신 다음 줄이 제목·본문으로 보이나 (이어 붙이지 않는다). 제목 끝말은 상호 표지가 없는 줄에만"""
+    """수신 다음 줄이 제목·본문으로 보이나 (이어 붙이지 않는다). 제목 끝말(OCR 자모 한 개 오독 포함)은 상호 표지가 없는 줄에만"""
     if TITLE_ROW.match(text) or BODY_ROW.search(text):
         return True
-    return bool(TITLE_END.search(text)) and not COMPANY.search(text)
+    return bool(TITLE_END.search(text) or title_end_misread(text)) and not COMPANY.search(text)
 
 
 def title_label(row, x0, page_w):
