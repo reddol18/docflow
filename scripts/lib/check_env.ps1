@@ -2,7 +2,8 @@
 # 배포 전 검사가 코드와 무관한 환경 문제로 막히지 않게:
 #   1. 디스크 여유: 작업 폴더가 있는 드라이브 여유가 기준(기본 15GB, DOCFLOW_MIN_FREE_GB로 바꿈 — 기준값은 Get-MinFreeGB 한 곳) 미만이면 멈춘다
 #   2. check 잠금: git 공통 폴더(git rev-parse --git-common-dir) 안 check.lock 하나를 모든 worktree가 함께 본다 — 한 번에 check 하나
-#   3. 불안정 시험 목록 tests/flaky.txt: 실패가 목록 안 시험뿐일 때만 그 시험만 한 번 다시 돌린다 (빈 포트 고르기는 #185 범위라 여기 없음)
+#   3. 불안정 시험 목록 tests/flaky.txt: 실패가 목록 안 시험뿐일 때만 그 시험만 한 번 다시 돌린다
+#   4. 시험용 PGlite를 빈 포트에 띄우기 (https://github.com/reddol18/docflow/issues/185) — 예전 고정 포트를 쓰지 않는다
 
 # ---------- 1. 디스크 여유 ----------
 
@@ -215,4 +216,94 @@ function Invoke-PytestWithFlakyRerun {
         if ($own) { Remove-Item -Recurse -Force -LiteralPath $CacheDir -ErrorAction SilentlyContinue }
     }
     return [pscustomobject]@{ code = $code; reruns = $reruns; errors = $list.errors }
+}
+
+# ---------- 4. 시험용 PGlite를 빈 포트에 ----------
+# check 잠금(2)은 같은 저장소의 worktree끼리만 순서를 세운다. 그래도 고정 포트면 부딪히는 경우가 남는다:
+# 끊긴 check가 남긴 PGlite, 손으로 띄운 PGlite(scripts/measure_api_memory.py 등), 다른 클론의 check.
+# 남의 서버에 붙으면 연결 한도(4)·표 지우기가 섞여 시험이 줄줄이 오류·시간 초과가 된다 (2026-12-03, 26분에 13%).
+#
+# 경쟁 조건: 빈 포트를 고른 뒤 띄우기 전에 다른 프로세스가 그 포트를 잡을 수 있다. 그래서 '뜸'은 그 포트에 연결되는지가
+# 아니라 그 포트를 LISTEN하는 프로세스가 내가 띄운 프로세스(또는 그 자식)인지로 본다.
+#  - 내 프로세스가 먼저 끝남(포트를 못 잡아 종료) → 그 시도를 버리고 다른 포트로
+#  - 남의 프로세스가 그 포트를 LISTEN → 내 프로세스(트리)를 끝내고 다른 포트로
+#  - 시간 안에 안 뜸 → 끝내고 다른 포트로. $Attempts번 모두 실패하면 throw
+
+function Get-FreeTcpPort {
+    # OS에게 127.0.0.1의 빈 포트 하나를 받아 바로 닫는다 (닫은 뒤 남이 잡을 수 있다 — 위 경쟁 조건은 Start-TestPg가 다룬다)
+    param([int[]]$Exclude = @())
+    for ($i = 0; $i -lt 20; $i++) {
+        $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $l.Start()
+        try { $port = ([Net.IPEndPoint]$l.LocalEndpoint).Port } finally { $l.Stop() }
+        if ($Exclude -notcontains $port) { return $port }
+    }
+    throw "빈 포트를 고르지 못함 (제외 $($Exclude -join ','))"
+}
+
+function Get-ProcessTreeIds([int]$RootId) {
+    # $RootId와 그 자손 PID들 (npx.cmd → cmd → node처럼 실제로 LISTEN하는 것은 자식이다)
+    $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId -ErrorAction SilentlyContinue)
+    $ids = [System.Collections.Generic.HashSet[int]]::new()
+    [void]$ids.Add($RootId)
+    $grew = $true
+    while ($grew) {
+        $grew = $false
+        foreach ($p in $all) {
+            if ($ids.Contains([int]$p.ParentProcessId) -and -not $ids.Contains([int]$p.ProcessId) -and [int]$p.ProcessId -ne [int]$p.ParentProcessId) {
+                [void]$ids.Add([int]$p.ProcessId); $grew = $true
+            }
+        }
+    }
+    return @($ids)
+}
+
+function Get-PortListeners([int]$Port) {
+    # 그 포트를 LISTEN하는 PID들 (IPv4·IPv6 모두)
+    return @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.OwningProcess } | Select-Object -Unique)
+}
+
+function Stop-TestPg($Process) {
+    # 띄운 프로세스와 자식을 끝낸다 (이미 끝났어도 조용히). 실패해도 throw하지 않는다 — finally에서 부른다
+    if (-not $Process) { return }
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        taskkill /T /F /PID $Process.Id 2>$null | Out-Null
+    } catch { } finally { $ErrorActionPreference = $prevEap; $global:LASTEXITCODE = 0 }
+}
+
+function Start-TestPg {
+    # & $Starter <포트> 가 띄운 Process를 돌려줘야 한다. 돌려주는 값: process, port, url, attempts, skipped(시도한 다른 포트와 이유)
+    param([Parameter(Mandatory)][scriptblock]$Starter, [int]$Attempts = 3, [int]$ReadyTimeoutSec = 90, [int]$PollMs = 300)
+    $tried = [System.Collections.Generic.List[object]]::new()
+    for ($a = 1; $a -le $Attempts; $a++) {
+        $port = Get-FreeTcpPort -Exclude @($tried | ForEach-Object { $_.port })
+        $proc = & $Starter $port
+        if (-not $proc) { throw "PGlite를 띄우는 명령이 프로세스를 돌려주지 않음" }
+        $why = $null
+        $returned = $false
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        try {  # 기다리는 중 Ctrl+C·예외로 빠져도 띄운 PGlite를 남기지 않는다 — 돌려줄 때만 호출 쪽(check.ps1 finally)에 넘긴다
+            while ($true) {
+                $owners = Get-PortListeners $port
+                if ($owners.Count) {
+                    $mine = Get-ProcessTreeIds $proc.Id
+                    $other = @($owners | Where-Object { $mine -notcontains $_ })
+                    if ($other.Count) { $why = "다른 프로세스(PID $($other -join ','))가 먼저 잡음"; break }
+                    $returned = $true
+                    return [pscustomobject]@{ process = $proc; port = $port; attempts = $a; skipped = $tried.ToArray()
+                                              url = "postgresql://postgres@127.0.0.1:$port/postgres?sslmode=disable" }
+                }
+                if ($proc.HasExited) { $why = "띄운 프로세스가 끝남(종료 코드 $($proc.ExitCode)) — 포트를 못 잡았을 수 있음"; break }
+                if ($sw.Elapsed.TotalSeconds -ge $ReadyTimeoutSec) { $why = "$($ReadyTimeoutSec)초 안에 뜨지 않음"; break }
+                Start-Sleep -Milliseconds $PollMs
+            }
+        } finally {
+            if (-not $returned) { Stop-TestPg $proc }
+        }
+        $tried.Add([pscustomobject]@{ port = $port; why = $why })
+        Write-Host "PGlite 포트 $port 실패: $why — $(if ($a -lt $Attempts) { '다른 포트로 다시' } else { '그만' })" -ForegroundColor Yellow
+    }
+    throw "PGlite가 뜨지 않음 ($($Attempts)번 시도 — $((@($tried | ForEach-Object { "$($_.port) $($_.why)" })) -join '; '))"
 }
