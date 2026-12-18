@@ -267,7 +267,7 @@ OCR 텍스트·색인 값에 심어진 문장이 추출과 검색 답변을 조�
 ### 모델·지시문 비교 하네스 (https://github.com/reddol18/docflow/issues/22)
 
 모델이나 추출 지시문을 바꿀 때 같은 데이터셋(7개 철 450건)·같은 통과 기준으로 비교한다. promptfoo 0.127.0(`eval/promptfoo/package-lock.json` 고정, Node ^22.22.2 || ^24.15.0 || >=26 필요)으로
-후보 × 지시문 판 × 문서 행렬을 돌리고, `eval/promptfoo/gate.py`가 후보 응답으로 철마다 `app/graph.py` merge·validate를 다시 돌려 `eval/score.py` `metrics()`로 채점한다.
+후보 × 지시문 판 × 문서 행렬을 돌리고(이 개발 PC는 fnm Node 24.24.0: 실행하는 셸에서만 `$env:PATH="E:\dev\tools\fnm\node-versions\v24.24.0\installation;$env:PATH"`), `eval/promptfoo/gate.py`가 후보 응답으로 철마다 `app/graph.py` merge·validate를 다시 돌려 `eval/score.py` `metrics()`로 채점한다.
 
 ```powershell
 .\eval\promptfoo\run.ps1                       # gpt-4.1-mini(기준)·gpt-4o-mini × 지시문 current·before_ocr_fix × 7개 철 (1800회, 약 20분·$0.66)

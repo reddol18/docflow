@@ -117,7 +117,7 @@ $global:LASTEXITCODE = 0
 $pfver = Invoke-Promptfoo --version
 $pfcode = $LASTEXITCODE   # 아래 node --version이 LASTEXITCODE를 덮으므로 먼저 받아 둔다
 $nodever = node --version
-if ($pfcode) { throw "promptfoo를 이 Node($nodever)로 못 돌림 — Node를 promptfoo가 요구하는 판(node_modules\promptfoo\package.json engines)으로 올린 뒤 다시 (종료 코드 $pfcode)" }
+if ($pfcode) { throw "promptfoo를 이 Node($nodever)로 못 돌림 — Node 22.22.2+/24.15+ 필요(이 PC는 fnm: PATH 앞에 E:\dev\tools\fnm\node-versions\v24.24.0\installation) (종료 코드 $pfcode)" }
 Write-Output "promptfoo $pfver (Node $nodever)"
 
 if ($View) {   # 127.0.0.1에서만 열고 다른 Host·Origin은 403 (localhost_only.cjs). 화면엔 키가 필요 없다 → 빼고 연다
