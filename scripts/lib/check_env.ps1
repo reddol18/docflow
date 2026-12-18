@@ -282,21 +282,26 @@ function Start-TestPg {
         $proc = & $Starter $port
         if (-not $proc) { throw "PGlite를 띄우는 명령이 프로세스를 돌려주지 않음" }
         $why = $null
+        $returned = $false
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        while ($true) {
-            $owners = Get-PortListeners $port
-            if ($owners.Count) {
-                $mine = Get-ProcessTreeIds $proc.Id
-                $other = @($owners | Where-Object { $mine -notcontains $_ })
-                if ($other.Count) { $why = "다른 프로세스(PID $($other -join ','))가 먼저 잡음"; break }
-                return [pscustomobject]@{ process = $proc; port = $port; attempts = $a; skipped = $tried.ToArray()
-                                          url = "postgresql://postgres@127.0.0.1:$port/postgres?sslmode=disable" }
+        try {  # 기다리는 중 Ctrl+C·예외로 빠져도 띄운 PGlite를 남기지 않는다 — 돌려줄 때만 호출 쪽(check.ps1 finally)에 넘긴다
+            while ($true) {
+                $owners = Get-PortListeners $port
+                if ($owners.Count) {
+                    $mine = Get-ProcessTreeIds $proc.Id
+                    $other = @($owners | Where-Object { $mine -notcontains $_ })
+                    if ($other.Count) { $why = "다른 프로세스(PID $($other -join ','))가 먼저 잡음"; break }
+                    $returned = $true
+                    return [pscustomobject]@{ process = $proc; port = $port; attempts = $a; skipped = $tried.ToArray()
+                                              url = "postgresql://postgres@127.0.0.1:$port/postgres?sslmode=disable" }
+                }
+                if ($proc.HasExited) { $why = "띄운 프로세스가 끝남(종료 코드 $($proc.ExitCode)) — 포트를 못 잡았을 수 있음"; break }
+                if ($sw.Elapsed.TotalSeconds -ge $ReadyTimeoutSec) { $why = "$($ReadyTimeoutSec)초 안에 뜨지 않음"; break }
+                Start-Sleep -Milliseconds $PollMs
             }
-            if ($proc.HasExited) { $why = "띄운 프로세스가 끝남(종료 코드 $($proc.ExitCode)) — 포트를 못 잡았을 수 있음"; break }
-            if ($sw.Elapsed.TotalSeconds -ge $ReadyTimeoutSec) { $why = "$($ReadyTimeoutSec)초 안에 뜨지 않음"; break }
-            Start-Sleep -Milliseconds $PollMs
+        } finally {
+            if (-not $returned) { Stop-TestPg $proc }
         }
-        Stop-TestPg $proc
         $tried.Add([pscustomobject]@{ port = $port; why = $why })
         Write-Host "PGlite 포트 $port 실패: $why — $(if ($a -lt $Attempts) { '다른 포트로 다시' } else { '그만' })" -ForegroundColor Yellow
     }

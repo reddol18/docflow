@@ -484,6 +484,18 @@ def test_start_test_pg_gives_up_after_attempts(fake):
     assert "ALLEXITED=True N=2" in out  # 실패한 시도의 프로세스도 모두 끝냈다
 
 
+def test_start_test_pg_cleans_up_when_wait_is_interrupted(fake):
+    # 기다리는 중 예외(Ctrl+C도 같은 finally 경로) → 띄운 프로세스를 끝내고 예외는 그대로 올린다.
+    # Ctrl+C 자체는 비대화형 자식 PowerShell에 보낼 수 없어, 기다림 루프 안 함수(Get-PortListeners)를 던지게 바꿔 같은 경로를 탄다
+    code, out = ps("$global:ps = @(); function Get-PortListeners([int]$Port) { throw 'boom-wait' }; "
+                   "try { Start-TestPg -ReadyTimeoutSec 20 -PollMs 100 -Starter { param($port) $p = " + _start(fake, "serve")
+                   + "; $global:ps += $p; $p } | Out-Null; 'NOTHROW' } catch { \"ERR=$_\" }; "
+                   "$global:ps[0].WaitForExit(10000) | Out-Null; \"EXITED=$($global:ps[0].HasExited) N=$($global:ps.Count)\"", timeout=60)
+    assert code == 0, out
+    assert "NOTHROW" not in out and "ERR=boom-wait" in out
+    assert "EXITED=True N=1" in out
+
+
 def test_check_ps1_pglite_free_port_and_cleanup():
     text = CHECK.read_text(encoding="utf-8-sig")
     assert "55432" not in text
