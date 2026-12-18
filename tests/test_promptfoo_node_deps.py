@@ -57,7 +57,7 @@ def test_reinstalls_existing_tree_without_stamp(proj):
 
 
 def test_run_ps1_checks_node_before_ollama_and_keys():
-    # promptfoo 0.127.0은 Node engines가 안 맞으면 진입 파일에서 멈춘다 → Ollama를 켜거나 키를 읽기 전에 확인 (#191)
+    # promptfoo 0.127.0은 Node engines가 안 맞으면 진입 파일에서 멈춘다 → Ollama를 켜거나 키를 읽기 전에 확인 (https://github.com/reddol18/docflow/issues/191)
     ps = (ROOT / "eval" / "promptfoo" / "run.ps1").read_text(encoding="utf-8")
     pre = ps.index("$pfver = Invoke-Promptfoo --version")
     assert pre < ps.index("if ($View)") < ps.index("if ($RedTeam)")

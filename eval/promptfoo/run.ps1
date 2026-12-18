@@ -3,6 +3,8 @@
 
   .\eval\promptfoo\run.ps1                      OpenAI 두 후보(gpt-4.1-mini 기준, gpt-4o-mini) × 지시문 두 판 × 7개 철
   .\eval\promptfoo\run.ps1 -Local               + 로컬 모델(이 PC의 Ollama, 기본 llama3.1:8b). 꺼져 있으면 켜고 끝나면 끈다
+                                                -Local은 OpenAI 두 후보도 함께 부름(키가 있으면 비용 발생). 로컬만 돌리려면 -BaselineFrom
+                                                또는 -Providers '^local-ollama$'(이때 gate는 기준 후보가 없어 종료 코드 2)
   .\eval\promptfoo\run.ps1 -Local -LocalModel qwen2.5:7b                모델 고르기 (ollama pull로 미리 받아 둔다)
   .\eval\promptfoo\run.ps1 -Local -Providers '^(gpt-4\.1-mini|local-ollama)$'   후보 고르기 (기준은 꼭 넣는다)
   .\eval\promptfoo\run.ps1 -Vols 5350109-1997-0002,5350109-1999-0002   철 고르기 (로컬 모델은 느려서 작은 철로)
@@ -114,8 +116,11 @@ function Invoke-Promptfoo { node $pfjs @args }
 # promptfoo 0.127.0은 Node ^22.22.2 || ^24.15.0 || >=26만 받고 아니면 진입 파일에서 바로 멈춘다 (https://github.com/reddol18/docflow/issues/191).
 # Ollama를 켜거나 키를 읽기 전에 먼저 확인한다
 $global:LASTEXITCODE = 0
-$pfver = Invoke-Promptfoo --version
-$pfcode = $LASTEXITCODE   # 아래 node --version이 LASTEXITCODE를 덮으므로 먼저 받아 둔다
+# 부르는 쪽이 stderr를 넘겨받으면 EAP Stop에서 promptfoo의 stderr가 RemoteException으로 바뀌어 아래 안내가 안 나온다 → 이 줄만 Continue, stderr 버림
+$eapSaved = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try { $pfver = Invoke-Promptfoo --version 2>$null; $pfcode = $LASTEXITCODE }   # 아래 node --version이 LASTEXITCODE를 덮으므로 먼저 받아 둔다
+finally { $ErrorActionPreference = $eapSaved }
 $nodever = node --version
 if ($pfcode) { throw "promptfoo를 이 Node($nodever)로 못 돌림 — Node 22.22.2+/24.15+ 필요(이 PC는 fnm: PATH 앞에 E:\dev\tools\fnm\node-versions\v24.24.0\installation) (종료 코드 $pfcode)" }
 Write-Output "promptfoo $pfver (Node $nodever)"
