@@ -335,8 +335,12 @@ TITLE_WORDS = ("통보", "교부", "알림", "요청", "회신", "제출", "결�
 TITLE_END = re.compile("(" + "|".join(r"\s*".join(w) for w in TITLE_WORDS) + r")\s*[\])）.]*\s*$")
 # 제목 끝말이 OCR에서 자모 하나 틀리게 읽힌 줄 ('회신'→'화신', '신청'→'신정' — https://github.com/reddol18/docflow/issues/188).
 # 글자 단위 한 글자 차이는 너무 넓어('통신'·'회사'·'처장'·'의원'도 걸림) 자모 단위 한 개 차이로 좁히고,
-# 띄어 쓴 낱말이 둘 이상인 줄(제목은 '…에 대한 회신'처럼 띄어 쓴다)에만 쓴다 — '포항제철' 같은 한 낱말 상호 줄은 건드리지 않는다
+# 자모 한 개 차이도 정상 수신 끝말('시청'·'의회'·'교수'·'제철'…)에 흔하므로 제목다운 줄에만 쓴다:
+# 끝말 앞에 제목 표지('에 대한'·'에 관한'·'관련'·'협조')나 바르게 읽힌 다른 제목 끝말('…허가 신정')이 있을 때.
+# 그 위에 정상 끝말 예외 목록(TITLE_MISREAD_OK)을 보조로 둔다 (PR 239 리뷰)
 TITLE_END_TAIL = re.compile(r"([가-힣])\s*([가-힣])\s*[\])）.]*\s*$")
+TITLE_MARK = re.compile(r"에\s*(대|관)\s*한|관\s*련|협\s*조|" + "|".join(r"\s*".join(w) for w in TITLE_WORDS))
+TITLE_MISREAD_OK = frozenset({"시청", "의회", "의료", "교수", "교구", "교무", "보호", "보조", "제철", "통제", "성인", "승원"})
 
 
 def _jamo(s):
@@ -359,12 +363,14 @@ def _one_edit(a, b):
 
 
 def title_end_misread(text):
-    """줄 끝말이 제목 끝말과 자모 하나만 다른가 (띄어 쓴 낱말이 둘 이상인 줄만)"""
+    """줄 끝말이 제목 끝말과 자모 하나만 다르고, 그 앞에 제목 표지나 다른 제목 끝말이 있는가"""
     m = TITLE_END_TAIL.search(text)
-    if not m or len(text.split()) < 2:
+    if not m or m.group(1) + m.group(2) in TITLE_MISREAD_OK or not TITLE_MARK.search(text[:m.start()]):
         return False
     tail = _jamo(m.group(1) + m.group(2))
     return any(_one_edit(tail, _jamo(w)) for w in TITLE_WORDS)
+
+
 # 상호 표지 — 이런 줄은 '…처리'·'…개최'로 끝나도 제목으로 보지 않는다 ('(주)가상폐기물처리').
 # '건설'·'산업'·'공사' 같은 낱말은 제목에도 흔해('주택건설 사업 승인') 넣지 않는다. '대표'는 줄 끝일 때만 ('대표자 변경 신청'은 제목)
 COMPANY = re.compile(r"\(\s*[주유합]\s*\)|[㈜㈲]|주식회사|유한회사|대\s*표\W*$")
