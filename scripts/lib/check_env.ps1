@@ -53,7 +53,12 @@ function Get-ProcStart([int]$Id) {
 
 function Read-CheckLock([string]$LockPath) {
     # $null = 잠금 없음. 읽기 실패·깨진 내용은 bad (쓰는 중일 수 있다)
-    try { $raw = [IO.File]::ReadAllText($LockPath) } catch {
+    # 읽는 동안에도 주인이 지울 수 있게 Delete 공유로 연다 (ReadAllText는 Delete를 막아 번호표·잠금 삭제가 조용히 실패할 수 있다, PR 248 리뷰)
+    try {
+        $fs = [IO.FileStream]::new($LockPath, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+                                   ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try { $raw = [IO.StreamReader]::new($fs).ReadToEnd() } finally { $fs.Dispose() }
+    } catch {
         if (-not (Test-Path -LiteralPath $LockPath)) { return $null }
         return [pscustomobject]@{ bad = $true; raw = $null }
     }
@@ -153,7 +158,7 @@ function Enter-CheckLock {
                 $front = "앞에 $($ahead.Count)개, 맨 앞 PID $($ahead[0].pid)"
                 if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) {
                     throw ("!! 다른 check가 $(Format-WaitLimit $TimeoutSec) 넘게 끝나지 않아 멈춥니다 — check 대기열 $front. " +
-                           "멈춘 check가 확실하면 그 프로세스를 끝내세요 ($queueDir, https://github.com/reddol18/docflow/issues/246)")
+                           "멈춘 check가 확실하면 그 프로세스를 끝내거나 그 번호표 $(Join-Path $queueDir $ahead[0].name) 를 지우세요 (https://github.com/reddol18/docflow/issues/246)")
                 }
                 $key = ($ahead | ForEach-Object { $_.name }) -join ","
                 if ($toldQueue -ne $key) {  # 앞줄이 바뀌면 다시 한 줄
@@ -199,7 +204,12 @@ function Enter-CheckLock {
             Start-Sleep -Milliseconds $PollMs
         }
     } finally {
-        if ($ticket) { Remove-Item -LiteralPath $ticket -Force -ErrorAction SilentlyContinue }
+        if ($ticket) {  # 남이 막 읽는 중이면 지우기가 실패할 수 있어 몇 번 다시 — 살아 있는 PID의 번호표가 남으면 뒷사람이 시간 초과까지 기다린다
+            for ($i = 0; $i -lt 10 -and (Test-Path -LiteralPath $ticket); $i++) {
+                Remove-Item -LiteralPath $ticket -Force -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $ticket) { Start-Sleep -Milliseconds 50 }
+            }
+        }
     }
 }
 
